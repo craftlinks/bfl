@@ -15,7 +15,7 @@
 #define builder_inputs(cmd, ...) \
     cmd_append(cmd, __VA_ARGS__)
 #define builder_libs(cmd) \
-    cmd_append(cmd, "-lm")
+    cmd_append(cmd, "-lm", "-pthread")
 
 int main(int argc, char **argv)
 {

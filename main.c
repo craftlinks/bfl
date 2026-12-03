@@ -1,13 +1,17 @@
 #include <assert.h>
 #include <errno.h>
 #include <limits.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
+#include <unistd.h>
 
 #define NOB_IMPLEMENTATION
 #include "nob.h"
@@ -17,10 +21,15 @@
 #define MAX_INST_COUNT     25600
 #define MAX_EX_NUMBER      2000000
 #define DO_SEARCH          10000000
-#define RANDOM_PROGRAM_LEN 48
+#define DEFAULT_PROG_LEN   48
+#define WORK_CHUNK_SIZE    4096
+
+#ifndef BRENT_THRESHOLD
+#define BRENT_THRESHOLD    4096
+#endif
 
 static_assert((MAX_TAPE_SIZE & TAPE_MASK) == 0, "MAX_TAPE_SIZE must be a power of 2");
-static_assert(RANDOM_PROGRAM_LEN <= MAX_TAPE_SIZE, "RANDOM_PROGRAM_LEN exceeds MAX_TAPE_SIZE");
+static_assert(DEFAULT_PROG_LEN <= MAX_TAPE_SIZE, "DEFAULT_PROG_LEN exceeds MAX_TAPE_SIZE");
 
 typedef enum {
     O = 0,
@@ -180,11 +189,11 @@ static inline bool tape_eq(const uint8_t a[MAX_TAPE_SIZE], const uint8_t b[MAX_T
 }
 
 /* --------------------------------------------------------------------------
- * Reusable generation-stamped, dynamically-growing hash set for cycle detection
+ * Reusable generation-stamped hash set (L1-resident fast path)
  * -------------------------------------------------------------------------- */
 
 #define TAPE_SET_BASE_CAP         64
-#define TAPE_SET_SHRINK_THRESHOLD 4096
+#define TAPE_SET_SHRINK_THRESHOLD 8192
 
 typedef struct {
     uint64_t hash;
@@ -296,7 +305,7 @@ static size_t tape_set_insert(TapeSet *set, const Programs *programs, size_t pro
 }
 
 /* --------------------------------------------------------------------------
- * Dynamic, leak-free Histogram
+ * Dynamic, leak-free Histogram (with merge support for multithreading)
  * -------------------------------------------------------------------------- */
 
 typedef enum {
@@ -376,6 +385,22 @@ static void hist_add(Histogram *hist, size_t idx, size_t cutoff, const Program *
     }
 }
 
+static void hist_merge(Histogram *dst, const Histogram *src)
+{
+    for (size_t i = 0; i < src->capacity; ++i) {
+        const HistBucket *sb = &src->items[i];
+        if (!sb->occupied) continue;
+        if (!hist_ensure_capacity(dst, i)) exit(1);
+
+        HistBucket *db = &dst->items[i];
+        db->occupied = true;
+        db->counter += sb->counter;
+        if (sb->count > 0) {
+            nob_da_append_many(db, sb->items, sb->count);
+        }
+    }
+}
+
 static void hist_print(const Histogram *hist)
 {
     for (size_t i = 1; i < hist->capacity; ++i) {
@@ -386,108 +411,10 @@ static void hist_print(const Histogram *hist)
 }
 
 /* --------------------------------------------------------------------------
- * File Output
+ * BF6 Virtual Machine (classic parity mode + optional --clean-vm mode)
  * -------------------------------------------------------------------------- */
 
-static bool write_programs_to_file(const Programs *programs, size_t ex_number, size_t cycle_number, BFL bf)
-{
-    char dir_path[64];
-    snprintf(dir_path, sizeof(dir_path), "./%s_programs", bfl_names[bf]);
-    if (!nob_mkdir_if_not_exists(dir_path)) {
-        nob_log(NOB_ERROR, "Could not create directory %s", dir_path);
-        return false;
-    }
-
-    char file_path[256];
-    FILE *file = NULL;
-    for (int discriminator = 0; discriminator < 1000; ++discriminator) {
-        if (discriminator == 0) {
-            snprintf(file_path, sizeof(file_path), "%s/%zu-%zu.txt",
-                     dir_path, cycle_number, ex_number);
-        } else {
-            snprintf(file_path, sizeof(file_path), "%s/%zu-%zu_%d.txt",
-                     dir_path, cycle_number, ex_number, discriminator);
-        }
-
-        FILE *test = fopen(file_path, "r");
-        if (test == NULL) {
-            file = fopen(file_path, "w");
-            break;
-        }
-        fclose(test);
-    }
-
-    if (file == NULL) {
-        nob_log(NOB_ERROR, "Could not create unique file name or open file %s", file_path);
-        return false;
-    }
-
-    char line[MAX_TAPE_SIZE + 1];
-    line[MAX_TAPE_SIZE] = '\n';
-    for (size_t i = 0; i < programs->count; ++i) {
-        const uint8_t *tape = programs->items[i].tape;
-        for (size_t j = 0; j < MAX_TAPE_SIZE; ++j) {
-            line[j] = ins_chars[tape[j] % BF_INST_COUNT];
-        }
-        if (fwrite(line, 1, sizeof(line), file) != sizeof(line)) {
-            nob_log(NOB_ERROR, "Failed writing to %s", file_path);
-            fclose(file);
-            return false;
-        }
-    }
-
-    fclose(file);
-    return true;
-}
-
-static bool dump_histo_to_file(const Histogram *hist, size_t cutoff, size_t min_count, BFL bf)
-{
-    char dir_path[64];
-    snprintf(dir_path, sizeof(dir_path), "./%s_init_programs", bfl_names[bf]);
-    if (!nob_mkdir_if_not_exists(dir_path)) {
-        nob_log(NOB_ERROR, "Could not create directory %s", dir_path);
-        return false;
-    }
-
-    const char *hist_type = (hist->kind == PCL) ? "cycle" : "seq";
-    char line[MAX_TAPE_SIZE + 1];
-    line[MAX_TAPE_SIZE] = '\n';
-
-    for (size_t i = cutoff; i < hist->capacity; ++i) {
-        const HistBucket *bucket = &hist->items[i];
-        if (!bucket->occupied || bucket->counter < min_count) continue;
-
-        char file_path[256];
-        snprintf(file_path, sizeof(file_path), "%s/%s-%zu-%zu.txt",
-                 dir_path, hist_type, i, bucket->counter);
-
-        FILE *file = fopen(file_path, "w");
-        if (file == NULL) {
-            nob_log(NOB_ERROR, "Could not open file %s", file_path);
-            return false;
-        }
-
-        for (size_t k = 0; k < bucket->count; ++k) {
-            const uint8_t *tape = bucket->items[k].tape;
-            for (size_t j = 0; j < MAX_TAPE_SIZE; ++j) {
-                line[j] = ins_chars[tape[j] % BF_INST_COUNT];
-            }
-            if (fwrite(line, 1, sizeof(line), file) != sizeof(line)) {
-                nob_log(NOB_ERROR, "Failed writing to %s", file_path);
-                fclose(file);
-                return false;
-            }
-        }
-        fclose(file);
-    }
-    return true;
-}
-
-/* --------------------------------------------------------------------------
- * BF6 Virtual Machine (strict feature parity with original evaluator)
- * -------------------------------------------------------------------------- */
-
-static void evaluate_bf6(const Program *restrict source, Program *restrict result)
+static void evaluate_bf6(const Program *restrict source, Program *restrict result, bool clean_vm)
 {
     const uint8_t *restrict src = source->tape;
     uint8_t *restrict dst = result->tape;
@@ -529,7 +456,7 @@ static void evaluate_bf6(const Program *restrict source, Program *restrict resul
             case MIL:
                 if (src[read_head] != 0) {
                     if (ins_head == 0) {
-                        // src and read_head are immutable; spinning at 0 is an infinite no-op
+                        // src and read_head never change while spinning at 0
                         return;
                     }
                     if (!cache_ready) {
@@ -556,7 +483,7 @@ static void evaluate_bf6(const Program *restrict source, Program *restrict resul
                 break;
             case MIR:
                 if (src[read_head] == 0) {
-                    if (ins_head == 0) {
+                    if (!clean_vm && ins_head == 0) {
                         // Preserves original `ins_head > 0` guard (infinite no-op spin at 0)
                         return;
                     }
@@ -620,7 +547,183 @@ static void evaluate_bf6(const Program *restrict source, Program *restrict resul
 }
 
 /* --------------------------------------------------------------------------
- * Program buffer helpers & cycle runner
+ * File Output (directory creation, buffered trace writing, O(1)-RAM streaming)
+ * -------------------------------------------------------------------------- */
+
+static bool ensure_dir_recursive(const char *path)
+{
+    struct stat st;
+    if (stat(path, &st) == 0 && S_ISDIR(st.st_mode)) return true;
+
+    char buf[512];
+    size_t len = strlen(path);
+    if (len == 0 || len >= sizeof(buf)) return false;
+    memcpy(buf, path, len + 1);
+
+    for (size_t i = 1; i < len; ++i) {
+        if (buf[i] == '/') {
+            buf[i] = '\0';
+            if (stat(buf, &st) != 0 && !nob_mkdir_if_not_exists(buf)) return false;
+            buf[i] = '/';
+        }
+    }
+    if (stat(buf, &st) == 0 && S_ISDIR(st.st_mode)) return true;
+    return nob_mkdir_if_not_exists(buf);
+}
+
+static FILE *open_unique_trace_file(
+    const char *out_dir,
+    size_t ex_number,
+    size_t cycle_number,
+    BFL bf,
+    char file_path[512])
+{
+    char dir_path[384];
+    snprintf(dir_path, sizeof(dir_path), "%s/%s_programs", out_dir, bfl_names[bf]);
+    if (!ensure_dir_recursive(dir_path)) {
+        nob_log(NOB_ERROR, "Could not create directory %s", dir_path);
+        return NULL;
+    }
+
+    for (int discriminator = 0; discriminator < 1000; ++discriminator) {
+        if (discriminator == 0) {
+            snprintf(file_path, 512, "%s/%zu-%zu.txt", dir_path, cycle_number, ex_number);
+        } else {
+            snprintf(file_path, 512, "%s/%zu-%zu_%d.txt",
+                     dir_path, cycle_number, ex_number, discriminator);
+        }
+
+        FILE *test = fopen(file_path, "r");
+        if (test == NULL) {
+            FILE *file = fopen(file_path, "w");
+            if (!file) {
+                nob_log(NOB_ERROR, "Could not open file %s for writing", file_path);
+            }
+            return file;
+        }
+        fclose(test);
+    }
+
+    nob_log(NOB_ERROR, "Could not create unique file name in %s", dir_path);
+    return NULL;
+}
+
+static bool write_tape_line(FILE *file, const uint8_t tape[MAX_TAPE_SIZE])
+{
+    char line[MAX_TAPE_SIZE + 1];
+    for (size_t j = 0; j < MAX_TAPE_SIZE; ++j) {
+        line[j] = ins_chars[tape[j] % BF_INST_COUNT];
+    }
+    line[MAX_TAPE_SIZE] = '\n';
+    return fwrite(line, 1, sizeof(line), file) == sizeof(line);
+}
+
+static bool write_programs_to_file(
+    const char *out_dir,
+    const Programs *programs,
+    size_t ex_number,
+    size_t cycle_number,
+    BFL bf)
+{
+    char file_path[512];
+    FILE *file = open_unique_trace_file(out_dir, ex_number, cycle_number, bf, file_path);
+    if (!file) return false;
+
+    for (size_t i = 0; i < programs->count; ++i) {
+        if (!write_tape_line(file, programs->items[i].tape)) {
+            nob_log(NOB_ERROR, "Failed writing to %s", file_path);
+            fclose(file);
+            return false;
+        }
+    }
+
+    fclose(file);
+    return true;
+}
+
+// Stream-replays from init_p directly to disk in O(1) RAM for long Brent-detected traces
+static bool write_trace_streamed(
+    const char *out_dir,
+    const Program *init_p,
+    size_t ex_number,
+    size_t cycle_number,
+    BFL bf,
+    bool clean_vm)
+{
+    char file_path[512];
+    FILE *file = open_unique_trace_file(out_dir, ex_number, cycle_number, bf, file_path);
+    if (!file) return false;
+
+    // Classic mode writes ex_number + 2 states when cycling (0..ex_number+1),
+    // or MAX_EX_NUMBER + 1 states when hitting the cap without a cycle.
+    size_t total_steps = (cycle_number > 0) ? (ex_number + 1) : ex_number;
+
+    Program cur = *init_p;
+    Program next;
+    if (!write_tape_line(file, cur.tape)) {
+        nob_log(NOB_ERROR, "Failed writing to %s", file_path);
+        fclose(file);
+        return false;
+    }
+
+    for (size_t step = 0; step < total_steps; ++step) {
+        evaluate_bf6(&cur, &next, clean_vm);
+        if (!write_tape_line(file, next.tape)) {
+            nob_log(NOB_ERROR, "Failed writing to %s", file_path);
+            fclose(file);
+            return false;
+        }
+        cur = next;
+    }
+
+    fclose(file);
+    return true;
+}
+
+static bool dump_histo_to_file(
+    const char *out_dir,
+    const Histogram *hist,
+    size_t cutoff,
+    size_t min_count,
+    BFL bf)
+{
+    char dir_path[384];
+    snprintf(dir_path, sizeof(dir_path), "%s/%s_init_programs", out_dir, bfl_names[bf]);
+    if (!ensure_dir_recursive(dir_path)) {
+        nob_log(NOB_ERROR, "Could not create directory %s", dir_path);
+        return false;
+    }
+
+    const char *hist_type = (hist->kind == PCL) ? "cycle" : "seq";
+
+    for (size_t i = cutoff; i < hist->capacity; ++i) {
+        const HistBucket *bucket = &hist->items[i];
+        if (!bucket->occupied || bucket->counter < min_count) continue;
+
+        char file_path[512];
+        snprintf(file_path, sizeof(file_path), "%s/%s-%zu-%zu.txt",
+                 dir_path, hist_type, i, bucket->counter);
+
+        FILE *file = fopen(file_path, "w");
+        if (file == NULL) {
+            nob_log(NOB_ERROR, "Could not open file %s", file_path);
+            return false;
+        }
+
+        for (size_t k = 0; k < bucket->count; ++k) {
+            if (!write_tape_line(file, bucket->items[k].tape)) {
+                nob_log(NOB_ERROR, "Failed writing to %s", file_path);
+                fclose(file);
+                return false;
+            }
+        }
+        fclose(file);
+    }
+    return true;
+}
+
+/* --------------------------------------------------------------------------
+ * Hybrid TapeSet (fast L1 path) + Brent's O(1)-memory cycle detection
  * -------------------------------------------------------------------------- */
 
 static void programs_reserve_one(Programs *programs)
@@ -636,51 +739,319 @@ static void programs_reserve_one(Programs *programs)
     programs->capacity = new_cap;
 }
 
-static size_t run_program_until_cycle(
+/*
+ * Brent's cycle-finding fallback starting from already-verified distinct y[0..start_idx].
+ *
+ * Sequence y is defined as:
+ *   - Classic mode (!clean_vm): y[0] = f(init_p), max_steps = MAX_EX_NUMBER - 1
+ *       Cycle found iff mu + lam <= max_steps -> ex_number = mu + lam
+ *   - Clean VM mode (clean_vm): y[0] = init_p,    max_steps = MAX_EX_NUMBER
+ *       Cycle found iff mu + lam <= max_steps -> ex_number = mu + lam - 1
+ */
+static size_t run_brent_fallback(
+    const Program *y0,
+    const Program *y_start,
+    size_t start_idx,
+    bool clean_vm,
+    size_t *out_ex_number)
+{
+    size_t max_steps = clean_vm ? MAX_EX_NUMBER : (MAX_EX_NUMBER - 1);
+
+    // Phase 1: find exact cycle period lambda in O(1) RAM
+    Program tortoise = *y_start;
+    Program hare = *y_start;
+    Program tmp;
+
+    size_t tortoise_idx = start_idx;
+    size_t power = 1;
+    size_t lam = 1;
+    if (tortoise_idx >= max_steps) {
+        power = max_steps;
+    }
+
+    for (;;) {
+        evaluate_bf6(&hare, &tmp, clean_vm);
+        hare = tmp;
+
+        if (tape_eq(tortoise.tape, hare.tape)) {
+            break; // Found exact period lam
+        }
+
+        if (tortoise_idx >= max_steps && lam >= max_steps) {
+            // Tortoise is on-cycle (or past cap) and period > max_steps
+            *out_ex_number = MAX_EX_NUMBER;
+            return 0;
+        }
+
+        if (lam == power && tortoise_idx < max_steps) {
+            tortoise = hare;
+            tortoise_idx += lam;
+            power = (tortoise_idx >= max_steps) ? max_steps : (power * 2);
+            lam = 0;
+        }
+        lam++;
+    }
+
+    if (lam > max_steps) {
+        *out_ex_number = MAX_EX_NUMBER;
+        return 0;
+    }
+
+    // Phase 2: find exact transient length mu from y0
+    Program p1 = *y0;
+    Program p2 = *y0;
+    for (size_t i = 0; i < lam; ++i) {
+        evaluate_bf6(&p2, &tmp, clean_vm);
+        p2 = tmp;
+    }
+
+    size_t mu = 0;
+    size_t mu_limit = max_steps - lam;
+    while (!tape_eq(p1.tape, p2.tape)) {
+        if (mu >= mu_limit) {
+            *out_ex_number = MAX_EX_NUMBER;
+            return 0;
+        }
+        evaluate_bf6(&p1, &tmp, clean_vm);
+        p1 = tmp;
+        evaluate_bf6(&p2, &tmp, clean_vm);
+        p2 = tmp;
+        mu++;
+    }
+
+    *out_ex_number = clean_vm ? (mu + lam - 1) : (mu + lam);
+    return lam;
+}
+
+typedef struct {
+    size_t cycle_number;
+    size_t ex_number;
+    bool used_brent;
+} RunResult;
+
+static RunResult run_program_until_cycle(
     Programs *programs,
     TapeSet *seen,
     const Program *init_p,
-    size_t *out_ex_number)
+    bool clean_vm)
 {
+    RunResult res = {0};
+
     programs->count = 0;
     programs_reserve_one(programs);
     programs->items[0] = *init_p;
     programs->count = 1;
 
     tape_set_reset(seen);
+    if (clean_vm) {
+        (void)tape_set_insert(seen, programs, 0);
+    }
 
+    size_t hash_limit = (BRENT_THRESHOLD < MAX_EX_NUMBER) ? BRENT_THRESHOLD : MAX_EX_NUMBER;
     size_t ex_number = 0;
-    size_t cycle_number = 0;
-    while (ex_number < MAX_EX_NUMBER) {
+
+    while (ex_number < hash_limit) {
         programs_reserve_one(programs);
         size_t src_idx = programs->count - 1;
         size_t dst_idx = programs->count;
-        evaluate_bf6(&programs->items[src_idx], &programs->items[dst_idx]);
+        evaluate_bf6(&programs->items[src_idx], &programs->items[dst_idx], clean_vm);
         programs->count++;
 
-        cycle_number = tape_set_insert(seen, programs, dst_idx);
-        if (cycle_number) break;
+        size_t cycle_number = tape_set_insert(seen, programs, dst_idx);
+        if (cycle_number) {
+            res.cycle_number = cycle_number;
+            res.ex_number = ex_number;
+            res.used_brent = false;
+            return res;
+        }
         ++ex_number;
     }
 
-    *out_ex_number = ex_number;
-    return cycle_number;
+    if (ex_number >= MAX_EX_NUMBER) {
+        res.cycle_number = 0;
+        res.ex_number = MAX_EX_NUMBER;
+        res.used_brent = false;
+        return res;
+    }
+
+    // Switch to O(1)-memory Brent cycle detection for rare long-running programs
+    Program y0;
+    Program y_start;
+    size_t start_idx;
+    if (clean_vm) {
+        y0 = programs->items[0];
+        y_start = programs->items[programs->count - 1];
+        start_idx = ex_number; // y[ex_number] == x[ex_number]
+    } else {
+        if (programs->count < 2) {
+            // Only possible if BRENT_THRESHOLD == 0
+            evaluate_bf6(&programs->items[0], &y0, clean_vm);
+            y_start = y0;
+            start_idx = 0;
+        } else {
+            y0 = programs->items[1];
+            y_start = programs->items[programs->count - 1];
+            start_idx = ex_number - 1; // y[ex_number - 1] == x[ex_number]
+        }
+    }
+
+    res.used_brent = true;
+    res.cycle_number = run_brent_fallback(&y0, &y_start, start_idx, clean_vm, &res.ex_number);
+    return res;
 }
 
 /* --------------------------------------------------------------------------
- * CLI parsing
+ * Multithreaded Search Engine (chunk-seeded atomic work stealing)
  * -------------------------------------------------------------------------- */
 
-static bool flag_size(int *argc, char ***argv, size_t *value)
+typedef struct {
+    size_t total_search;
+    size_t total_chunks;
+    uint64_t base_seed;
+    size_t prog_len;
+    size_t cutoff_cycle_length;
+    size_t cutoff_sequence_length;
+    BFL bfl;
+    const char *out_dir;
+    bool clean_vm;
+
+    _Atomic size_t next_chunk;
+    _Atomic size_t completed;
+    _Atomic size_t next_progress;
+    _Atomic size_t highest_cycle;
+    _Atomic size_t highest_exec;
+    pthread_mutex_t record_mu;
+} SearchShared;
+
+typedef struct {
+    SearchShared *shared;
+    Histogram pcls;
+    Histogram psls;
+    bool ok;
+} WorkerCtx;
+
+static void record_if_best(
+    SearchShared *shared,
+    const Programs *programs,
+    const Program *init_p,
+    RunResult res)
 {
-    const char *flag = nob_shift(*argv, *argc);
-    if (*argc <= 0) {
-        nob_log(NOB_ERROR, "No argument is provided for %s", flag);
-        return false;
+    size_t hc = atomic_load_explicit(&shared->highest_cycle, memory_order_relaxed);
+    size_t he = atomic_load_explicit(&shared->highest_exec, memory_order_relaxed);
+    if (res.cycle_number <= hc && res.ex_number <= he) return;
+
+    pthread_mutex_lock(&shared->record_mu);
+
+    bool new_hc = res.cycle_number > atomic_load_explicit(&shared->highest_cycle, memory_order_relaxed);
+    bool new_he = res.ex_number > atomic_load_explicit(&shared->highest_exec, memory_order_relaxed);
+
+    if (new_hc || new_he) {
+        if (res.used_brent) {
+            write_trace_streamed(shared->out_dir, init_p, res.ex_number, res.cycle_number,
+                                 shared->bfl, shared->clean_vm);
+        } else {
+            write_programs_to_file(shared->out_dir, programs, res.ex_number, res.cycle_number,
+                                   shared->bfl);
+        }
+
+        if (new_hc) {
+            atomic_store_explicit(&shared->highest_cycle, res.cycle_number, memory_order_relaxed);
+            nob_log(NOB_INFO, "Cycle detected with size: %zu, after %zu program executions",
+                    res.cycle_number, res.ex_number + 1);
+        }
+        if (new_he) {
+            atomic_store_explicit(&shared->highest_exec, res.ex_number, memory_order_relaxed);
+            nob_log(NOB_INFO, "%zu unique program executions, cycle_size: %zu",
+                    res.ex_number, res.cycle_number);
+        }
     }
-    const char *arg = nob_shift(*argv, *argc);
-    if (arg[0] == '\0' || arg[0] == '-') {
-        nob_log(NOB_ERROR, "Invalid non-negative integer for %s: %s", flag, arg);
+
+    pthread_mutex_unlock(&shared->record_mu);
+}
+
+static void *search_worker(void *arg)
+{
+    WorkerCtx *ctx = (WorkerCtx *)arg;
+    SearchShared *shared = ctx->shared;
+
+    TapeSet seen;
+    tape_set_init(&seen);
+
+    Programs programs = {0};
+    Rng rng;
+
+    for (;;) {
+        size_t chunk_id = atomic_fetch_add_explicit(&shared->next_chunk, 1, memory_order_relaxed);
+        if (chunk_id >= shared->total_chunks) break;
+
+        size_t start = chunk_id * WORK_CHUNK_SIZE;
+        size_t end = start + WORK_CHUNK_SIZE;
+        if (end > shared->total_search) end = shared->total_search;
+        size_t chunk_len = end - start;
+
+        // Deterministic per-chunk seeding: exact same tested programs for any -j
+        rng_seed(&rng, shared->base_seed ^ ((uint64_t)chunk_id * 0x9e3779b97f4a7c15ULL));
+
+        for (size_t i = 0; i < chunk_len; ++i) {
+            Program init_p;
+            generate_random_program(&rng, &init_p, shared->prog_len);
+
+            RunResult res = run_program_until_cycle(&programs, &seen, &init_p, shared->clean_vm);
+
+            hist_add(&ctx->pcls, res.cycle_number, shared->cutoff_cycle_length, &init_p);
+            hist_add(&ctx->psls, res.ex_number, shared->cutoff_sequence_length, &init_p);
+
+            record_if_best(shared, &programs, &init_p, res);
+        }
+
+        size_t done = atomic_fetch_add_explicit(&shared->completed, chunk_len, memory_order_relaxed) + chunk_len;
+        size_t next_p = atomic_load_explicit(&shared->next_progress, memory_order_relaxed);
+        if (done >= next_p && next_p <= shared->total_search) {
+            pthread_mutex_lock(&shared->record_mu);
+            next_p = atomic_load_explicit(&shared->next_progress, memory_order_relaxed);
+            while (done >= next_p && next_p <= shared->total_search) {
+                nob_log(NOB_INFO, "experiments: %zu / %zu (best cycle: %zu, best seq: %zu)",
+                        done, shared->total_search,
+                        atomic_load_explicit(&shared->highest_cycle, memory_order_relaxed),
+                        atomic_load_explicit(&shared->highest_exec, memory_order_relaxed));
+                next_p += 500000;
+                atomic_store_explicit(&shared->next_progress, next_p, memory_order_relaxed);
+            }
+            pthread_mutex_unlock(&shared->record_mu);
+        }
+    }
+
+    nob_da_free(programs);
+    tape_set_free(&seen);
+    ctx->ok = true;
+    return NULL;
+}
+
+/* --------------------------------------------------------------------------
+ * CLI parsing & help
+ * -------------------------------------------------------------------------- */
+
+static void print_usage(const char *prog)
+{
+    printf("Usage: %s [options]\n\n", prog);
+    printf("Options:\n");
+    printf("  -e <N>          Number of random programs to test (default: %d)\n", DO_SEARCH);
+    printf("  -hc <N>         Initial record threshold for cycle length (default: 66)\n");
+    printf("  -he <N>         Initial record threshold for sequence length (default: 200)\n");
+    printf("  -s <N>          Start index (preserved for compatibility, default: 0)\n");
+    printf("  -f <file>       Evaluate programs listed in <file> instead of random search\n");
+    printf("  -j <N>          Number of worker threads (default: all online CPU cores)\n");
+    printf("  -o <dir>        Output directory for bf6_programs/ & bf6_init_programs/ (default: .)\n");
+    printf("  --seed <u64>    Deterministic RNG seed (default: current time)\n");
+    printf("  --len <1..64>   Active random program length in instructions (default: %d)\n", DEFAULT_PROG_LEN);
+    printf("  --clean-vm      Use cleaned VM semantics (hash init_p at step 0, allow MIR jump at 0)\n");
+    printf("  -h, --help      Show this help message\n");
+}
+
+static bool parse_u64(const char *flag, const char *arg, uint64_t *value)
+{
+    if (!arg || arg[0] == '\0' || arg[0] == '-') {
+        nob_log(NOB_ERROR, "Invalid non-negative integer for %s: %s", flag, arg ? arg : "(null)");
         return false;
     }
     errno = 0;
@@ -690,7 +1061,41 @@ static bool flag_size(int *argc, char ***argv, size_t *value)
         nob_log(NOB_ERROR, "Invalid integer for %s: %s", flag, arg);
         return false;
     }
-    *value = (size_t)parsed;
+    *value = (uint64_t)parsed;
+    return true;
+}
+
+static bool flag_size(int *argc, char ***argv, size_t *value)
+{
+    const char *flag = nob_shift(*argv, *argc);
+    if (*argc <= 0) {
+        nob_log(NOB_ERROR, "No argument is provided for %s", flag);
+        return false;
+    }
+    uint64_t v = 0;
+    if (!parse_u64(flag, nob_shift(*argv, *argc), &v)) return false;
+    *value = (size_t)v;
+    return true;
+}
+
+static bool flag_u64(int *argc, char ***argv, uint64_t *value)
+{
+    const char *flag = nob_shift(*argv, *argc);
+    if (*argc <= 0) {
+        nob_log(NOB_ERROR, "No argument is provided for %s", flag);
+        return false;
+    }
+    return parse_u64(flag, nob_shift(*argv, *argc), value);
+}
+
+static bool flag_str(int *argc, char ***argv, const char **value)
+{
+    const char *flag = nob_shift(*argv, *argc);
+    if (*argc <= 0) {
+        nob_log(NOB_ERROR, "No argument is provided for %s", flag);
+        return false;
+    }
+    *value = nob_shift(*argv, *argc);
     return true;
 }
 
@@ -702,6 +1107,12 @@ static void init_char_lut(int8_t lut[256])
     }
 }
 
+static size_t default_thread_count(void)
+{
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+    return (n > 0) ? (size_t)n : 1;
+}
+
 /* --------------------------------------------------------------------------
  * Main
  * -------------------------------------------------------------------------- */
@@ -709,7 +1120,6 @@ static void init_char_lut(int8_t lut[256])
 int main(int argc, char **argv)
 {
     const char *program_name = nob_shift(argv, argc);
-    (void)program_name;
 
     size_t do_search = DO_SEARCH;
     size_t highest_cycle_number = 66;
@@ -719,11 +1129,19 @@ int main(int argc, char **argv)
     size_t cutoff_counter = 1;
     BFL bfl = BFL6;
     size_t start_idx = 0;
+    size_t prog_len = DEFAULT_PROG_LEN;
+    size_t num_threads = default_thread_count();
+    uint64_t seed = (uint64_t)time(NULL);
+    const char *out_dir = ".";
     const char *file_name = NULL;
+    bool clean_vm = false;
 
     while (argc > 0) {
         const char *flag = argv[0];
-        if (strcmp(flag, "-e") == 0) {
+        if (strcmp(flag, "-h") == 0 || strcmp(flag, "--help") == 0) {
+            print_usage(program_name);
+            return 0;
+        } else if (strcmp(flag, "-e") == 0) {
             if (!flag_size(&argc, &argv, &do_search)) return 1;
         } else if (strcmp(flag, "-hc") == 0) {
             if (!flag_size(&argc, &argv, &highest_cycle_number)) return 1;
@@ -731,15 +1149,30 @@ int main(int argc, char **argv)
             if (!flag_size(&argc, &argv, &highest_execution_number)) return 1;
         } else if (strcmp(flag, "-s") == 0) {
             if (!flag_size(&argc, &argv, &start_idx)) return 1;
-        } else if (strcmp(flag, "-f") == 0) {
-            const char *f_flag = nob_shift(argv, argc);
-            if (argc <= 0) {
-                nob_log(NOB_ERROR, "No argument is provided for %s", f_flag);
+        } else if (strcmp(flag, "-j") == 0) {
+            if (!flag_size(&argc, &argv, &num_threads)) return 1;
+            if (num_threads == 0) {
+                nob_log(NOB_ERROR, "-j must be at least 1");
                 return 1;
             }
-            file_name = nob_shift(argv, argc);
+        } else if (strcmp(flag, "-o") == 0) {
+            if (!flag_str(&argc, &argv, &out_dir)) return 1;
+        } else if (strcmp(flag, "-f") == 0) {
+            if (!flag_str(&argc, &argv, &file_name)) return 1;
+        } else if (strcmp(flag, "--seed") == 0) {
+            if (!flag_u64(&argc, &argv, &seed)) return 1;
+        } else if (strcmp(flag, "--len") == 0) {
+            if (!flag_size(&argc, &argv, &prog_len)) return 1;
+            if (prog_len == 0 || prog_len > MAX_TAPE_SIZE) {
+                nob_log(NOB_ERROR, "--len must be in 1..%d (got %zu)", MAX_TAPE_SIZE, prog_len);
+                return 1;
+            }
+        } else if (strcmp(flag, "--clean-vm") == 0) {
+            (void)nob_shift(argv, argc);
+            clean_vm = true;
         } else {
-            break;
+            nob_log(NOB_ERROR, "Unknown flag: %s (use --help for usage)", flag);
+            return 1;
         }
     }
     (void)start_idx;
@@ -752,10 +1185,6 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    TapeSet seen;
-    tape_set_init(&seen);
-
-    Programs programs = {0};
     int exit_code = 0;
 
     if (file_name != NULL) {
@@ -767,6 +1196,10 @@ int main(int argc, char **argv)
             exit_code = 1;
             goto cleanup;
         }
+
+        TapeSet seen;
+        tape_set_init(&seen);
+        Programs programs = {0};
 
         int8_t char_lut[256];
         init_char_lut(char_lut);
@@ -791,86 +1224,126 @@ int main(int argc, char **argv)
             format_tape(init_p.tape, pretty);
             nob_log(NOB_INFO, "P:  %s", pretty);
 
-            size_t ex_number = 0;
-            size_t cycle_number = run_program_until_cycle(&programs, &seen, &init_p, &ex_number);
+            RunResult res = run_program_until_cycle(&programs, &seen, &init_p, clean_vm);
 
-            hist_add(&pcls, cycle_number, cutoff_cycle_length, &init_p);
-            hist_add(&psls, ex_number, cutoff_sequence_length, &init_p);
+            hist_add(&pcls, res.cycle_number, cutoff_cycle_length, &init_p);
+            hist_add(&psls, res.ex_number, cutoff_sequence_length, &init_p);
 
-            if (cycle_number >= highest_cycle_number) {
-                write_programs_to_file(&programs, ex_number, cycle_number, bfl);
-                nob_log(NOB_INFO, "Cycle detected with size: %zu, after %zu program executions",
-                        cycle_number, programs.items[programs.count - 1].ex_number);
-                highest_cycle_number = cycle_number;
-            }
-            if (ex_number >= highest_execution_number) {
-                write_programs_to_file(&programs, ex_number, cycle_number, bfl);
-                nob_log(NOB_INFO, "%zu unique program executions, cycle_size: %zu",
-                        ex_number, cycle_number);
-                highest_execution_number = ex_number;
+            bool hit_hc = res.cycle_number >= highest_cycle_number;
+            bool hit_he = res.ex_number >= highest_execution_number;
+            if (hit_hc || hit_he) {
+                if (res.used_brent) {
+                    write_trace_streamed(out_dir, &init_p, res.ex_number, res.cycle_number, bfl, clean_vm);
+                } else {
+                    write_programs_to_file(out_dir, &programs, res.ex_number, res.cycle_number, bfl);
+                }
+                if (hit_hc) {
+                    nob_log(NOB_INFO, "Cycle detected with size: %zu, after %zu program executions",
+                            res.cycle_number, res.ex_number + 1);
+                    highest_cycle_number = res.cycle_number;
+                }
+                if (hit_he) {
+                    nob_log(NOB_INFO, "%zu unique program executions, cycle_size: %zu",
+                            res.ex_number, res.cycle_number);
+                    highest_execution_number = res.ex_number;
+                }
             }
         }
 
         fclose(file);
-    } else {
-        Rng rng;
-        rng_seed(&rng, (uint64_t)time(NULL));
-        size_t total_search = do_search;
+        nob_da_free(programs);
+        tape_set_free(&seen);
+    } else if (do_search > 0) {
+        size_t total_chunks = (do_search + WORK_CHUNK_SIZE - 1) / WORK_CHUNK_SIZE;
+        if (num_threads > total_chunks) num_threads = total_chunks;
 
-        nob_log(NOB_INFO, "Starting Experiment...");
+        nob_log(NOB_INFO, "Starting Experiment: %zu programs, %zu thread(s), seed=%llu, len=%zu%s",
+                do_search, num_threads, (unsigned long long)seed, prog_len,
+                clean_vm ? ", clean-vm" : "");
 
-        while (do_search > 0) {
-            if (do_search % 500000 == 0) {
-                nob_log(NOB_INFO, "Cycle length histogram:");
-                hist_print(&pcls);
-                nob_log(NOB_INFO, "Program execution sequence length histogram");
-                hist_print(&psls);
-                nob_log(NOB_INFO, "experiments: %zu", total_search - do_search);
-            }
+        SearchShared shared = {
+            .total_search = do_search,
+            .total_chunks = total_chunks,
+            .base_seed = seed,
+            .prog_len = prog_len,
+            .cutoff_cycle_length = cutoff_cycle_length,
+            .cutoff_sequence_length = cutoff_sequence_length,
+            .bfl = bfl,
+            .out_dir = out_dir,
+            .clean_vm = clean_vm,
+        };
+        atomic_init(&shared.next_chunk, 0);
+        atomic_init(&shared.completed, 0);
+        atomic_init(&shared.next_progress, 500000);
+        atomic_init(&shared.highest_cycle, highest_cycle_number);
+        atomic_init(&shared.highest_exec, highest_execution_number);
+        pthread_mutex_init(&shared.record_mu, NULL);
 
-            Program init_p;
-            generate_random_program(&rng, &init_p, RANDOM_PROGRAM_LEN);
-
-            size_t ex_number = 0;
-            size_t cycle_number = run_program_until_cycle(&programs, &seen, &init_p, &ex_number);
-
-            hist_add(&pcls, cycle_number, cutoff_cycle_length, &init_p);
-            hist_add(&psls, ex_number, cutoff_sequence_length, &init_p);
-
-            if (cycle_number > highest_cycle_number) {
-                write_programs_to_file(&programs, ex_number, cycle_number, bfl);
-                nob_log(NOB_INFO, "Cycle detected with size: %zu, after %zu program executions",
-                        cycle_number, programs.items[programs.count - 1].ex_number);
-                highest_cycle_number = cycle_number;
-            }
-            if (ex_number > highest_execution_number) {
-                write_programs_to_file(&programs, ex_number, cycle_number, bfl);
-                nob_log(NOB_INFO, "%zu unique program executions, cycle_size: %zu",
-                        ex_number, cycle_number);
-                highest_execution_number = ex_number;
-            }
-
-            if (programs.capacity > 4096) {
-                free(programs.items);
-                programs.items = NULL;
-                programs.count = 0;
-                programs.capacity = 0;
-            }
-
-            --do_search;
+        WorkerCtx *workers = calloc(num_threads, sizeof(WorkerCtx));
+        pthread_t *threads = calloc(num_threads, sizeof(pthread_t));
+        if (!workers || !threads) {
+            nob_log(NOB_ERROR, "Failed to allocate worker state");
+            free(workers);
+            free(threads);
+            pthread_mutex_destroy(&shared.record_mu);
+            exit_code = 1;
+            goto cleanup;
         }
+
+        for (size_t i = 0; i < num_threads; ++i) {
+            workers[i].shared = &shared;
+            if (!hist_init(&workers[i].pcls, 256, PCL) || !hist_init(&workers[i].psls, 256, PSL)) {
+                exit_code = 1;
+                for (size_t j = 0; j <= i; ++j) {
+                    hist_free(&workers[j].pcls);
+                    hist_free(&workers[j].psls);
+                }
+                free(workers);
+                free(threads);
+                pthread_mutex_destroy(&shared.record_mu);
+                goto cleanup;
+            }
+        }
+
+        if (num_threads == 1) {
+            search_worker(&workers[0]);
+        } else {
+            size_t spawned = 0;
+            for (size_t i = 0; i < num_threads; ++i) {
+                if (pthread_create(&threads[i], NULL, search_worker, &workers[i]) != 0) {
+                    nob_log(NOB_ERROR, "Failed to create worker thread %zu", i);
+                    exit_code = 1;
+                    break;
+                }
+                spawned++;
+            }
+            for (size_t i = 0; i < spawned; ++i) {
+                pthread_join(threads[i], NULL);
+            }
+        }
+
+        for (size_t i = 0; i < num_threads; ++i) {
+            hist_merge(&pcls, &workers[i].pcls);
+            hist_merge(&psls, &workers[i].psls);
+            hist_free(&workers[i].pcls);
+            hist_free(&workers[i].psls);
+        }
+
+        free(workers);
+        free(threads);
+        pthread_mutex_destroy(&shared.record_mu);
     }
 
-    nob_log(NOB_INFO, "Cycle length histogram:");
-    hist_print(&pcls);
-    nob_log(NOB_INFO, "Program execution sequence length histogram");
-    hist_print(&psls);
-    dump_histo_to_file(&pcls, cutoff_cycle_length, cutoff_counter, bfl);
-    dump_histo_to_file(&psls, cutoff_sequence_length, cutoff_counter, bfl);
+    if (exit_code == 0) {
+        nob_log(NOB_INFO, "Cycle length histogram:");
+        hist_print(&pcls);
+        nob_log(NOB_INFO, "Program execution sequence length histogram");
+        hist_print(&psls);
+        dump_histo_to_file(out_dir, &pcls, cutoff_cycle_length, cutoff_counter, bfl);
+        dump_histo_to_file(out_dir, &psls, cutoff_sequence_length, cutoff_counter, bfl);
+    }
 
 cleanup:
-    nob_da_free(programs);
-    tape_set_free(&seen);
     hist_free(&pcls);
     hist_free(&psls);
     return exit_code;
