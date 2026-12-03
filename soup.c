@@ -1,4 +1,3 @@
-#include <assert.h>
 #include <errno.h>
 #include <math.h>
 #include <pthread.h>
@@ -15,10 +14,8 @@
 #include "nob.h"
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "stb_image_write.h"
+#include "bf10_vm.h"
 
-#define TAPE_SIZE          64
-#define PAIR_SIZE          (TAPE_SIZE * 2)
-#define PAIR_MASK          (PAIR_SIZE - 1)
 #define DEFAULT_SOUP_SIZE  1024
 #define DEFAULT_EPOCHS     20000
 #define DEFAULT_MAX_STEPS  8192
@@ -26,217 +23,15 @@
 #define DEFAULT_LOG_EVERY  1000
 #define TIMELINE_COLS      8
 
-static_assert((PAIR_SIZE & PAIR_MASK) == 0, "PAIR_SIZE must be a power of 2");
-
-typedef enum {
-    O = 0,
-    MRL,
-    MRR,
-    MWL,
-    MWR,
-    MIL,
-    MIR,
-    S,
-    WP,
-    WE,
-    WM,
-    BF_INST_COUNT
-} BFInst;
-
-static_assert(BF_INST_COUNT == 11, "Amount of instructions has changed");
-
-static const char ins_chars[BF_INST_COUNT] = {
-    [O]   = 'o',
-    [MRL] = '<',
-    [MRR] = '>',
-    [MWL] = '{',
-    [MWR] = '}',
-    [MIL] = 'l',
-    [MIR] = 'r',
-    [S]   = 's',
-    [WP]  = 'p',
-    [WE]  = 'w',
-    [WM]  = 'm',
-};
-
-typedef struct {
-    uint8_t r, g, b, a;
-} RGBA32;
-
-// Exact 11-color palette from ppix
-static const RGBA32 PALETTE[BF_INST_COUNT] = {
-    [O]   = {  0,   0,   0, 255}, // Black
-    [MRL] = {255,   0,   0, 255}, // Red
-    [MRR] = {  0,   0, 255, 255}, // Blue
-    [MWL] = {  0, 180,   0, 255}, // Green
-    [MWR] = {255, 140,   0, 255}, // Orange
-    [MIL] = {147,   0, 211, 255}, // Purple
-    [MIR] = {  0, 206, 209, 255}, // Turquoise
-    [S]   = {255, 105, 180, 255}, // Pink
-    [WP]  = {139,  69,  19, 255}, // Brown
-    [WE]  = {255, 215,   0, 255}, // Yellow
-    [WM]  = {255, 255, 255, 255}, // White
-};
-
-static const RGBA32 GAP_COLOR = { 36,  36,  44, 255};
-static const RGBA32 PAD_COLOR = { 18,  18,  22, 255};
-
-typedef struct {
-    _Alignas(8) uint8_t bytes[TAPE_SIZE];
-} Tape;
-
-/* --------------------------------------------------------------------------
- * Fast PRNG (xoshiro256** seeded via splitmix64)
- * -------------------------------------------------------------------------- */
-
-typedef struct {
-    uint64_t s[4];
-} Rng;
-
-static uint64_t splitmix64_next(uint64_t *state)
-{
-    uint64_t z = (*state += 0x9e3779b97f4a7c15ULL);
-    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
-    z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
-    return z ^ (z >> 31);
-}
-
-static void rng_seed(Rng *rng, uint64_t seed)
-{
-    for (int i = 0; i < 4; ++i) {
-        rng->s[i] = splitmix64_next(&seed);
-    }
-}
-
-static inline uint64_t rotl64(uint64_t x, int k)
-{
-    return (x << k) | (x >> (64 - k));
-}
-
-static inline uint64_t rng_next(Rng *rng)
-{
-    uint64_t result = rotl64(rng->s[1] * 5, 7) * 9;
-    uint64_t t = rng->s[1] << 17;
-
-    rng->s[2] ^= rng->s[0];
-    rng->s[3] ^= rng->s[1];
-    rng->s[1] ^= rng->s[2];
-    rng->s[0] ^= rng->s[3];
-
-    rng->s[2] ^= t;
-    rng->s[3] = rotl64(rng->s[3], 45);
-
-    return result;
-}
-
-static inline uint32_t rng_bound_u32(Rng *rng, uint32_t bound)
-{
-    return (uint32_t)(((uint64_t)(uint32_t)rng_next(rng) * bound) >> 32);
-}
-
-/* --------------------------------------------------------------------------
- * BF10 Two-Tape In-Place Interaction VM (128-byte shared circular tape)
- * -------------------------------------------------------------------------- */
-
-static size_t run_pair_bf10(uint8_t tape[PAIR_SIZE], size_t max_steps, size_t wstart)
-{
-    size_t read_head = 0;
-    size_t write_head = wstart & PAIR_MASK;
-    int ins_head = 0;
-    size_t steps = 0;
-
-    while (steps < max_steps && ins_head >= 0 && ins_head < PAIR_SIZE) {
-        BFInst op = (BFInst)tape[ins_head];
-        switch (op) {
-            case O:
-                ins_head++;
-                break;
-            case MRL:
-                read_head = (read_head - 1) & PAIR_MASK;
-                ins_head++;
-                break;
-            case MRR:
-                read_head = (read_head + 1) & PAIR_MASK;
-                ins_head++;
-                break;
-            case MWL:
-                write_head = (write_head - 1) & PAIR_MASK;
-                ins_head++;
-                break;
-            case MWR:
-                write_head = (write_head + 1) & PAIR_MASK;
-                ins_head++;
-                break;
-            case MIL:
-                if (tape[read_head] != 0) {
-                    int depth = 1;
-                    int pos = ins_head;
-                    while (depth > 0) {
-                        pos--;
-                        if (pos < 0) return steps + 1;
-                        uint8_t c = tape[pos];
-                        if (c == MIL) depth++;
-                        else if (c == MIR) depth--;
-                    }
-                    ins_head = pos + 1;
-                } else {
-                    ins_head++;
-                }
-                break;
-            case MIR:
-                if (tape[read_head] == 0) {
-                    int depth = 1;
-                    int pos = ins_head;
-                    while (depth > 0) {
-                        pos++;
-                        if (pos >= PAIR_SIZE) return steps + 1;
-                        uint8_t c = tape[pos];
-                        if (c == MIR) depth++;
-                        else if (c == MIL) depth--;
-                    }
-                    ins_head = pos + 1;
-                } else {
-                    ins_head++;
-                }
-                break;
-            case S: {
-                size_t tmp = read_head;
-                read_head = write_head;
-                write_head = tmp;
-                ins_head++;
-                break;
-            }
-            case WP: {
-                uint8_t v = tape[read_head] + 1;
-                tape[write_head] = (v == BF_INST_COUNT) ? 0 : v;
-                ins_head++;
-                break;
-            }
-            case WE:
-                tape[write_head] = tape[read_head];
-                ins_head++;
-                break;
-            case WM: {
-                uint8_t v = tape[read_head];
-                tape[write_head] = (v == 0) ? (BF_INST_COUNT - 1) : (v - 1);
-                ins_head++;
-                break;
-            }
-            case BF_INST_COUNT:
-            default:
-                return steps + 1;
-        }
-        steps++;
-    }
-    return steps;
-}
+static const BF10RGBA GAP_COLOR = { 36,  36,  44, 255};
+static const BF10RGBA PAD_COLOR = { 18,  18,  22, 255};
 
 /* --------------------------------------------------------------------------
  * Persistent pthread worker pool for parallel pair evaluation per epoch
  * -------------------------------------------------------------------------- */
 
 typedef struct {
-    Tape *soup;
+    BF10Tape *soup;
     size_t *order;
     size_t num_pairs;
     size_t max_steps;
@@ -259,19 +54,19 @@ static void execute_pair_range(PoolShared *sh, size_t tid)
     size_t start = (sh->num_pairs * tid) / sh->num_threads;
     size_t end   = (sh->num_pairs * (tid + 1)) / sh->num_threads;
 
-    uint8_t buf[PAIR_SIZE];
+    uint8_t buf[BF10_PAIR_SIZE];
     size_t total_steps = 0;
 
     for (size_t p = start; p < end; ++p) {
         size_t a = sh->order[p * 2];
         size_t b = sh->order[p * 2 + 1];
-        memcpy(buf, sh->soup[a].bytes, TAPE_SIZE);
-        memcpy(buf + TAPE_SIZE, sh->soup[b].bytes, TAPE_SIZE);
+        memcpy(buf, sh->soup[a].bytes, BF10_TAPE_SIZE);
+        memcpy(buf + BF10_TAPE_SIZE, sh->soup[b].bytes, BF10_TAPE_SIZE);
 
-        total_steps += run_pair_bf10(buf, sh->max_steps, sh->wstart);
+        total_steps += bf10_run_pair(buf, sh->max_steps, sh->wstart);
 
-        memcpy(sh->soup[a].bytes, buf, TAPE_SIZE);
-        memcpy(sh->soup[b].bytes, buf + TAPE_SIZE, TAPE_SIZE);
+        memcpy(sh->soup[a].bytes, buf, BF10_TAPE_SIZE);
+        memcpy(sh->soup[b].bytes, buf + BF10_TAPE_SIZE, BF10_TAPE_SIZE);
     }
 
     sh->thread_steps[tid] = total_steps;
@@ -295,19 +90,6 @@ static void *pool_worker_main(void *arg)
  * Telemetry: byte entropy, positional entropy, unique tapes, top species
  * -------------------------------------------------------------------------- */
 
-static inline uint64_t tape_hash(const uint8_t bytes[TAPE_SIZE])
-{
-    uint64_t words[TAPE_SIZE / sizeof(uint64_t)];
-    memcpy(words, bytes, TAPE_SIZE);
-    uint64_t h = 0x517cc1b727220a95ULL;
-    for (size_t i = 0; i < TAPE_SIZE / sizeof(uint64_t); ++i) {
-        h ^= words[i];
-        h *= 0x9e3779b97f4a7c15ULL;
-        h ^= h >> 32;
-    }
-    return h;
-}
-
 typedef struct {
     size_t index;
     uint64_t hash;
@@ -323,17 +105,13 @@ typedef struct {
     size_t top_index;
 } SoupStats;
 
-typedef struct {
-    const Tape *soup;
-} SortCtx;
-
-static const Tape *g_sort_soup = NULL;
+static const BF10Tape *g_sort_soup = NULL;
 
 static int cmp_tape_order(const void *a, const void *b)
 {
     size_t ia = *(const size_t *)a;
     size_t ib = *(const size_t *)b;
-    return memcmp(g_sort_soup[ia].bytes, g_sort_soup[ib].bytes, TAPE_SIZE);
+    return memcmp(g_sort_soup[ia].bytes, g_sort_soup[ib].bytes, BF10_TAPE_SIZE);
 }
 
 static int cmp_species_desc(const void *a, const void *b)
@@ -346,7 +124,7 @@ static int cmp_species_desc(const void *a, const void *b)
 }
 
 static SoupStats analyze_soup(
-    const Tape *soup,
+    const BF10Tape *soup,
     size_t n,
     size_t *scratch_idx,
     SpeciesEntry *species_out,
@@ -354,36 +132,36 @@ static SoupStats analyze_soup(
 {
     SoupStats st = {0};
 
-    size_t global_counts[BF_INST_COUNT] = {0};
-    size_t pos_counts[TAPE_SIZE][BF_INST_COUNT];
+    size_t global_counts[BF10_INST_COUNT] = {0};
+    size_t pos_counts[BF10_TAPE_SIZE][BF10_INST_COUNT];
     memset(pos_counts, 0, sizeof(pos_counts));
 
     for (size_t i = 0; i < n; ++i) {
         scratch_idx[i] = i;
         const uint8_t *t = soup[i].bytes;
-        for (size_t j = 0; j < TAPE_SIZE; ++j) {
+        for (size_t j = 0; j < BF10_TAPE_SIZE; ++j) {
             uint8_t op = t[j];
             global_counts[op]++;
             pos_counts[j][op]++;
         }
     }
 
-    double total_bytes = (double)(n * TAPE_SIZE);
+    double total_bytes = (double)(n * BF10_TAPE_SIZE);
     double h_byte = 0.0;
-    for (int op = 0; op < BF_INST_COUNT; ++op) {
+    for (int op = 0; op < BF10_INST_COUNT; ++op) {
         if (global_counts[op] > 0) {
             double p = (double)global_counts[op] / total_bytes;
             h_byte -= p * log2(p);
         }
     }
     st.byte_entropy = h_byte;
-    st.non_o_pct = 100.0 * (1.0 - (double)global_counts[O] / total_bytes);
+    st.non_o_pct = 100.0 * (1.0 - (double)global_counts[BF10_O] / total_bytes);
 
     double h_pos_sum = 0.0;
     double dn = (double)n;
-    for (size_t j = 0; j < TAPE_SIZE; ++j) {
+    for (size_t j = 0; j < BF10_TAPE_SIZE; ++j) {
         double hj = 0.0;
-        for (int op = 0; op < BF_INST_COUNT; ++op) {
+        for (int op = 0; op < BF10_INST_COUNT; ++op) {
             if (pos_counts[j][op] > 0) {
                 double p = (double)pos_counts[j][op] / dn;
                 hj -= p * log2(p);
@@ -391,9 +169,8 @@ static SoupStats analyze_soup(
         }
         h_pos_sum += hj;
     }
-    st.pos_entropy = h_pos_sum / (double)TAPE_SIZE;
+    st.pos_entropy = h_pos_sum / (double)BF10_TAPE_SIZE;
 
-    // Group identical tapes by sorting index array
     g_sort_soup = soup;
     qsort(scratch_idx, n, sizeof(size_t), cmp_tape_order);
 
@@ -404,14 +181,14 @@ static SoupStats analyze_soup(
     while (i < n) {
         size_t rep = scratch_idx[i];
         size_t j = i + 1;
-        while (j < n && memcmp(soup[rep].bytes, soup[scratch_idx[j]].bytes, TAPE_SIZE) == 0) {
+        while (j < n && memcmp(soup[rep].bytes, soup[scratch_idx[j]].bytes, BF10_TAPE_SIZE) == 0) {
             j++;
         }
         size_t cnt = j - i;
         if (species_out) {
             species_out[unique] = (SpeciesEntry){
                 .index = rep,
-                .hash = tape_hash(soup[rep].bytes),
+                .hash = bf10_tape_hash(soup[rep].bytes),
                 .count = cnt,
             };
         }
@@ -430,20 +207,12 @@ static SoupStats analyze_soup(
     return st;
 }
 
-static void format_tape(const uint8_t bytes[TAPE_SIZE], char out[TAPE_SIZE + 1])
-{
-    for (size_t i = 0; i < TAPE_SIZE; ++i) {
-        out[i] = ins_chars[bytes[i] % BF_INST_COUNT];
-    }
-    out[TAPE_SIZE] = '\0';
-}
-
 /* --------------------------------------------------------------------------
  * PNG Rendering: Evolution Timeline & Final Soup Mosaic
  * -------------------------------------------------------------------------- */
 
 typedef struct {
-    Tape cols[TIMELINE_COLS];
+    BF10Tape cols[TIMELINE_COLS];
 } TimelineRow;
 
 typedef struct {
@@ -452,7 +221,7 @@ typedef struct {
     size_t capacity;
 } Timeline;
 
-static void capture_timeline_row(Timeline *tl, const Tape *soup, size_t n, size_t top_index)
+static void capture_timeline_row(Timeline *tl, const BF10Tape *soup, size_t n, size_t top_index)
 {
     TimelineRow row;
     row.cols[0] = soup[top_index];
@@ -471,11 +240,11 @@ static bool write_timeline_png(const char *path, const Timeline *tl)
     const size_t sx = 2;
     const size_t sy = (tl->count <= 450) ? 2 : 1;
     const size_t gap = 4;
-    const size_t col_w = TAPE_SIZE * sx;
+    const size_t col_w = BF10_TAPE_SIZE * sx;
     const size_t out_w = TIMELINE_COLS * col_w + (TIMELINE_COLS - 1) * gap;
     const size_t out_h = tl->count * sy;
 
-    RGBA32 *pixels = malloc(out_w * out_h * sizeof(RGBA32));
+    BF10RGBA *pixels = malloc(out_w * out_h * sizeof(BF10RGBA));
     if (!pixels) {
         nob_log(NOB_ERROR, "Failed to allocate timeline PNG buffer");
         return false;
@@ -489,20 +258,20 @@ static bool write_timeline_png(const char *path, const Timeline *tl)
         size_t base_y = r * sy;
         for (size_t c = 0; c < TIMELINE_COLS; ++c) {
             size_t base_x = c * (col_w + gap);
-            RGBA32 *first_row = pixels + base_y * out_w + base_x;
+            BF10RGBA *first_row = pixels + base_y * out_w + base_x;
             const uint8_t *tape = tl->items[r].cols[c].bytes;
-            for (size_t x = 0; x < TAPE_SIZE; ++x) {
-                RGBA32 col = PALETTE[tape[x] % BF_INST_COUNT];
+            for (size_t x = 0; x < BF10_TAPE_SIZE; ++x) {
+                BF10RGBA col = BF10_PALETTE[tape[x] % BF10_INST_COUNT];
                 first_row[x * 2]     = col;
                 first_row[x * 2 + 1] = col;
             }
             for (size_t dy = 1; dy < sy; ++dy) {
-                memcpy(pixels + (base_y + dy) * out_w + base_x, first_row, col_w * sizeof(RGBA32));
+                memcpy(pixels + (base_y + dy) * out_w + base_x, first_row, col_w * sizeof(BF10RGBA));
             }
         }
     }
 
-    int ok = stbi_write_png(path, (int)out_w, (int)out_h, 4, pixels, (int)(out_w * sizeof(RGBA32)));
+    int ok = stbi_write_png(path, (int)out_w, (int)out_h, 4, pixels, (int)(out_w * sizeof(BF10RGBA)));
     free(pixels);
     if (!ok) {
         nob_log(NOB_ERROR, "Failed to write timeline PNG to %s", path);
@@ -512,12 +281,11 @@ static bool write_timeline_png(const char *path, const Timeline *tl)
     return true;
 }
 
-// Writes all N tapes grouped by species frequency descending into an 8-column tiled mosaic
-static bool write_mosaic_png(const char *path, const Tape *soup, size_t n)
+static bool write_mosaic_png(const char *path, const BF10Tape *soup, size_t n)
 {
     size_t *scratch = malloc(n * sizeof(size_t));
     SpeciesEntry *species = malloc(n * sizeof(SpeciesEntry));
-    Tape *sorted = malloc(n * sizeof(Tape));
+    BF10Tape *sorted = malloc(n * sizeof(BF10Tape));
     if (!scratch || !species || !sorted) {
         free(scratch);
         free(species);
@@ -542,11 +310,11 @@ static bool write_mosaic_png(const char *path, const Tape *soup, size_t n)
     const size_t sx = 2;
     const size_t sy = (rows <= 160) ? 4 : 2;
     const size_t gap = 4;
-    const size_t col_w = TAPE_SIZE * sx;
+    const size_t col_w = BF10_TAPE_SIZE * sx;
     const size_t out_w = cols * col_w + (cols - 1) * gap;
     const size_t out_h = rows * sy;
 
-    RGBA32 *pixels = malloc(out_w * out_h * sizeof(RGBA32));
+    BF10RGBA *pixels = malloc(out_w * out_h * sizeof(BF10RGBA));
     if (!pixels) {
         free(scratch);
         free(species);
@@ -561,7 +329,7 @@ static bool write_mosaic_png(const char *path, const Tape *soup, size_t n)
     for (size_t c = 0; c + 1 < cols; ++c) {
         size_t gx0 = (c + 1) * col_w + c * gap;
         for (size_t y = 0; y < out_h; ++y) {
-            RGBA32 *dst = pixels + y * out_w + gx0;
+            BF10RGBA *dst = pixels + y * out_w + gx0;
             for (size_t dx = 0; dx < gap; ++dx) {
                 dst[dx] = GAP_COLOR;
             }
@@ -574,19 +342,19 @@ static bool write_mosaic_png(const char *path, const Tape *soup, size_t n)
         size_t base_x = col_idx * (col_w + gap);
         size_t base_y = row_idx * sy;
 
-        RGBA32 *first_row = pixels + base_y * out_w + base_x;
+        BF10RGBA *first_row = pixels + base_y * out_w + base_x;
         const uint8_t *tape = sorted[i].bytes;
-        for (size_t x = 0; x < TAPE_SIZE; ++x) {
-            RGBA32 col = PALETTE[tape[x] % BF_INST_COUNT];
+        for (size_t x = 0; x < BF10_TAPE_SIZE; ++x) {
+            BF10RGBA col = BF10_PALETTE[tape[x] % BF10_INST_COUNT];
             first_row[x * 2]     = col;
             first_row[x * 2 + 1] = col;
         }
         for (size_t dy = 1; dy < sy; ++dy) {
-            memcpy(pixels + (base_y + dy) * out_w + base_x, first_row, col_w * sizeof(RGBA32));
+            memcpy(pixels + (base_y + dy) * out_w + base_x, first_row, col_w * sizeof(BF10RGBA));
         }
     }
 
-    int ok = stbi_write_png(path, (int)out_w, (int)out_h, 4, pixels, (int)(out_w * sizeof(RGBA32)));
+    int ok = stbi_write_png(path, (int)out_w, (int)out_h, 4, pixels, (int)(out_w * sizeof(BF10RGBA)));
 
     free(pixels);
     free(scratch);
@@ -755,8 +523,8 @@ int main(int argc, char **argv)
         nob_log(NOB_ERROR, "-n must be an even integer >= 2 (got %zu)", soup_size);
         return 1;
     }
-    if (wstart >= PAIR_SIZE) {
-        nob_log(NOB_ERROR, "--wstart must be in 0..%d (got %zu)", PAIR_SIZE - 1, wstart);
+    if (wstart >= BF10_PAIR_SIZE) {
+        nob_log(NOB_ERROR, "--wstart must be in 0..%d (got %zu)", BF10_PAIR_SIZE - 1, wstart);
         return 1;
     }
     if (num_threads == 0) {
@@ -767,7 +535,7 @@ int main(int argc, char **argv)
     if (num_threads > num_pairs) num_threads = num_pairs;
     if (log_every == 0) log_every = 1;
 
-    Tape *soup = malloc(soup_size * sizeof(Tape));
+    BF10Tape *soup = malloc(soup_size * sizeof(BF10Tape));
     size_t *order = malloc(soup_size * sizeof(size_t));
     size_t *scratch_idx = malloc(soup_size * sizeof(size_t));
     size_t *thread_steps = calloc(num_threads, sizeof(size_t));
@@ -780,20 +548,19 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    Rng rng;
-    rng_seed(&rng, seed);
+    BF10Rng rng;
+    bf10_rng_seed(&rng, seed);
 
     for (size_t i = 0; i < soup_size; ++i) {
         order[i] = i;
-        for (size_t j = 0; j < TAPE_SIZE; ++j) {
-            soup[i].bytes[j] = (uint8_t)rng_bound_u32(&rng, BF_INST_COUNT);
+        for (size_t j = 0; j < BF10_TAPE_SIZE; ++j) {
+            soup[i].bytes[j] = (uint8_t)bf10_rng_bound_u32(&rng, BF10_INST_COUNT);
         }
     }
 
     nob_log(NOB_INFO, "BF10 Soup: N=%zu tapes, epochs=%zu, wstart=%zu, max_steps=%zu, mut=%.6f, seed=%llu, threads=%zu",
             soup_size, epochs, wstart, max_steps, mut_rate, (unsigned long long)seed, num_threads);
 
-    // Prepare persistent worker pool if num_threads > 1
     PoolShared shared = {
         .soup = soup,
         .order = order,
@@ -828,10 +595,9 @@ int main(int argc, char **argv)
         if (timeline_every == 0) timeline_every = 1;
     }
 
-    // Initial epoch 0 telemetry & timeline frame
     SoupStats init_stats = analyze_soup(soup, soup_size, scratch_idx, NULL, NULL);
-    char genome[TAPE_SIZE + 1];
-    format_tape(soup[init_stats.top_index].bytes, genome);
+    char genome[BF10_TAPE_SIZE + 1];
+    bf10_format_tape(soup[init_stats.top_index].bytes, genome);
     printf("epoch %6zu | H_byte=%.3f H_pos=%.3f | uniq=%4zu | top=%4zu (%5.1f%%) | non_o=%5.1f%% | steps/pair=%6.1f | %s\n",
            (size_t)0, init_stats.byte_entropy, init_stats.pos_entropy,
            init_stats.unique_tapes, init_stats.top_count,
@@ -841,13 +607,11 @@ int main(int argc, char **argv)
         capture_timeline_row(&timeline, soup, soup_size, init_stats.top_index);
     }
 
-    size_t total_bytes_soup = soup_size * TAPE_SIZE;
-    uint64_t mut_thresh = (mut_rate > 0.0) ? (uint64_t)(mut_rate * 4294967296.0) : 0;
+    size_t total_bytes_soup = soup_size * BF10_TAPE_SIZE;
 
     for (size_t ep = 1; ep <= epochs; ++ep) {
-        // Fisher-Yates shuffle indices for random pairing
         for (size_t i = soup_size - 1; i > 0; --i) {
-            size_t j = rng_bound_u32(&rng, (uint32_t)(i + 1));
+            size_t j = bf10_rng_bound_u32(&rng, (uint32_t)(i + 1));
             size_t tmp = order[i];
             order[i] = order[j];
             order[j] = tmp;
@@ -861,17 +625,15 @@ int main(int argc, char **argv)
             pthread_barrier_wait(&shared.done_barrier);
         }
 
-        // Background point mutations (expected mut_rate * N * 64 mutations per epoch)
-        if (mut_thresh > 0) {
-            // Fast geometric-like / binomial approx via direct sampling when rate is small
+        if (mut_rate > 0.0) {
             double expected = mut_rate * (double)total_bytes_soup;
             size_t whole = (size_t)expected;
             double frac = expected - (double)whole;
-            size_t num_muts = whole + (((double)(uint32_t)rng_next(&rng) < frac * 4294967296.0) ? 1 : 0);
+            size_t num_muts = whole + (((double)(uint32_t)bf10_rng_next(&rng) < frac * 4294967296.0) ? 1 : 0);
             for (size_t m = 0; m < num_muts; ++m) {
-                size_t byte_pos = rng_bound_u32(&rng, (uint32_t)total_bytes_soup);
-                soup[byte_pos / TAPE_SIZE].bytes[byte_pos % TAPE_SIZE] =
-                    (uint8_t)rng_bound_u32(&rng, BF_INST_COUNT);
+                size_t byte_pos = bf10_rng_bound_u32(&rng, (uint32_t)total_bytes_soup);
+                soup[byte_pos / BF10_TAPE_SIZE].bytes[byte_pos % BF10_TAPE_SIZE] =
+                    (uint8_t)bf10_rng_bound_u32(&rng, BF10_INST_COUNT);
             }
         }
 
@@ -887,7 +649,7 @@ int main(int argc, char **argv)
                 size_t epoch_steps = 0;
                 for (size_t t = 0; t < num_threads; ++t) epoch_steps += thread_steps[t];
                 double mean_steps = (double)epoch_steps / (double)num_pairs;
-                format_tape(soup[st.top_index].bytes, genome);
+                bf10_format_tape(soup[st.top_index].bytes, genome);
                 printf("epoch %6zu | H_byte=%.3f H_pos=%.3f | uniq=%4zu | top=%4zu (%5.1f%%) | non_o=%5.1f%% | steps/pair=%6.1f | %s\n",
                        ep, st.byte_entropy, st.pos_entropy,
                        st.unique_tapes, st.top_count,
