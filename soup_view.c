@@ -68,6 +68,7 @@ typedef struct {
     size_t num_pairs;
     size_t max_steps;
     size_t wstart;
+    SoupVmKind vm;
     size_t num_threads;
     bool shutdown;
 
@@ -96,7 +97,7 @@ static void execute_pair_slice(PoolShared *sh, size_t tid)
         memcpy(buf, sh->grid[a].bytes, BF10_TAPE_SIZE);
         memcpy(buf + BF10_TAPE_SIZE, sh->grid[b].bytes, BF10_TAPE_SIZE);
 
-        size_t steps = bf10_run_pair(buf, sh->max_steps, sh->wstart);
+        size_t steps = bf_soup_run_pair(sh->vm, buf, sh->max_steps, sh->wstart);
         sum_steps += steps;
 
         memcpy(sh->grid[a].bytes, buf, BF10_TAPE_SIZE);
@@ -478,6 +479,7 @@ typedef struct {
     size_t cell_count;
     size_t max_steps;
     size_t wstart;
+    SoupVmKind vm;
     size_t num_threads;
     double mut_rate;
     uint64_t seed;
@@ -521,6 +523,7 @@ static bool sim_init(
     size_t grid_h,
     size_t max_steps,
     size_t wstart,
+    SoupVmKind vm,
     double mut_rate,
     uint64_t seed,
     size_t num_threads,
@@ -532,6 +535,7 @@ static bool sim_init(
     sim->cell_count = grid_w * grid_h;
     sim->max_steps = max_steps;
     sim->wstart = wstart;
+    sim->vm = vm;
     sim->mut_rate = mut_rate;
     sim->well_mixed = well_mixed;
 
@@ -559,6 +563,7 @@ static bool sim_init(
         .num_pairs = 0,
         .max_steps = sim->max_steps,
         .wstart = sim->wstart,
+        .vm = sim->vm,
         .num_threads = sim->num_threads,
         .shutdown = false,
         .thread_steps = sim->thread_steps,
@@ -607,6 +612,7 @@ static double sim_step_epoch(Sim *sim)
 {
     sim->pool.wstart = sim->wstart;
     sim->pool.max_steps = sim->max_steps;
+    sim->pool.vm = sim->vm;
 
     size_t np = sim->well_mixed
         ? build_mixed_pairs(sim->pairs, sim->order, sim->cell_count, &sim->rng)
@@ -682,8 +688,9 @@ static void sim_nuke_3x3(Sim *sim, int cx, int cy)
 static void print_usage(const char *prog)
 {
     printf("Usage: %s [options]\n\n", prog);
-    printf("BFL-10 Live 2D Spatial Primordial Soup Visualizer (Raylib)\n\n");
+    printf("BFL Live 2D Spatial Primordial Soup Visualizer (Raylib, bf10 / bf7)\n\n");
     printf("Options:\n");
+    printf("  --vm <bf10|bf7>       Interaction VM (default: bf10)\n");
     printf("  --grid <WxH>          Toroidal grid dimensions (default: %dx%d)\n", DEFAULT_GRID_W, DEFAULT_GRID_H);
     printf("  --seed <u64>          Deterministic RNG seed (default: current time)\n");
     printf("  --wstart <0|64>       Initial write_head offset in 128-byte pair (default: %d)\n", DEFAULT_WSTART);
@@ -852,9 +859,9 @@ static int run_headless_bench(
 
     clock_gettime(CLOCK_MONOTONIC, &t1);
     double elapsed = (double)(t1.tv_sec - t0.tv_sec) + (double)(t1.tv_nsec - t0.tv_nsec) * 1e-9;
-    nob_log(NOB_INFO, "Bench finished: %zu epochs (%zux%zu %s, wstart=%zu) in %.3fs (%.1f ep/s)",
+    nob_log(NOB_INFO, "Bench finished: %zu epochs (%zux%zu %s, vm=%s, wstart=%zu) in %.3fs (%.1f ep/s)",
             bench_epochs, sim->grid_w, sim->grid_h,
-            sim->well_mixed ? "MIXED" : "LOCAL", sim->wstart,
+            sim->well_mixed ? "MIXED" : "LOCAL", soup_vm_name(sim->vm), sim->wstart,
             elapsed, (elapsed > 0.0) ? ((double)bench_epochs / elapsed) : 0.0);
 
     free(pixels);
@@ -942,6 +949,7 @@ static int run_gui(Sim *sim, int epf)
         // --- Keyboard controls ---
         if (IsKeyPressed(KEY_SPACE)) paused = !paused;
         if (IsKeyPressed(KEY_V)) view = (ViewMode)((view + 1) % VIEW_COUNT);
+        if (IsKeyPressed(KEY_T)) sim->vm = (sim->vm == SOUP_VM_BF10) ? SOUP_VM_BF7 : SOUP_VM_BF10;
         if (IsKeyPressed(KEY_M)) sim->well_mixed = !sim->well_mixed;
         if (IsKeyPressed(KEY_W)) sim->wstart = (sim->wstart == 0) ? 64 : 0;
         if (IsKeyPressed(KEY_R)) {
@@ -1056,7 +1064,8 @@ static int run_gui(Sim *sim, int epf)
 
         char hud_line2[256];
         snprintf(hud_line2, sizeof(hud_line2),
-                 "MODE: %-5s  |  VIEW: %-7s  |  WSTART: %2zu  |  MUT: %.5f  |  NON-O: %5.1f%%  |  SEED: %llu",
+                 "VM: %-4s  |  MODE: %-5s  |  VIEW: %-7s  |  WSTART: %2zu  |  MUT: %.5f  |  NON-O: %5.1f%%  |  SEED: %llu",
+                 (sim->vm == SOUP_VM_BF7) ? "BF7" : "BF10",
                  sim->well_mixed ? "MIXED" : "LOCAL",
                  VIEW_NAMES[view],
                  sim->wstart,
@@ -1122,7 +1131,7 @@ static int run_gui(Sim *sim, int epf)
                    14, 0.5f, has_brush ? (Color){ 105, 225, 255, 255 } : (Color){ 140, 154, 178, 255 });
 
         const char *keys_line =
-            "[SPACE] Pause  [[/]] Speed  [V] View(TILE/LINEAGE/HEAT)  [M] Local/Mixed  [W] WStart  [R] Reseed  [+/-] Mut  [G] Sample  [LMB] Plant 3x3  [RMB] Nuke 3x3";
+            "[SPACE] Pause  [[/]] Speed  [V] View  [T] VM(BF10/BF7)  [M] Local/Mixed  [W] WStart  [R] Reseed  [+/-] Mut  [G] Sample  [LMB] Plant  [RMB] Nuke";
         DrawTextEx(font, keys_line, (Vector2){ 14, (float)(bot_y + 49) }, 14, 0.5f, (Color){ 132, 146, 170, 255 });
 
         EndDrawing();
@@ -1147,6 +1156,7 @@ int main(int argc, char **argv)
     size_t grid_h = DEFAULT_GRID_H;
     size_t max_steps = DEFAULT_MAX_STEPS;
     size_t wstart = DEFAULT_WSTART;
+    SoupVmKind vm = SOUP_VM_BF10;
     size_t num_threads = default_threads();
     size_t epf = DEFAULT_EP_FRAME;
     size_t bench_epochs = 0;
@@ -1162,6 +1172,15 @@ int main(int argc, char **argv)
         if (strcmp(flag, "-h") == 0 || strcmp(flag, "--help") == 0) {
             print_usage(program_name);
             return 0;
+        } else if (strcmp(flag, "--vm") == 0) {
+            const char *vm_str = NULL;
+            if (!flag_str(&argc, &argv, &vm_str)) return 1;
+            if (strcmp(vm_str, "bf10") == 0) vm = SOUP_VM_BF10;
+            else if (strcmp(vm_str, "bf7") == 0) vm = SOUP_VM_BF7;
+            else {
+                nob_log(NOB_ERROR, "Unknown --vm '%s' (expected bf10 or bf7)", vm_str);
+                return 1;
+            }
         } else if (strcmp(flag, "--grid") == 0) {
             const char *dim = NULL;
             if (!flag_str(&argc, &argv, &dim)) return 1;
@@ -1204,7 +1223,7 @@ int main(int argc, char **argv)
     if (log_every == 0) log_every = 1;
 
     Sim sim;
-    if (!sim_init(&sim, grid_w, grid_h, max_steps, wstart, mut_rate, seed, num_threads, well_mixed)) {
+    if (!sim_init(&sim, grid_w, grid_h, max_steps, wstart, vm, mut_rate, seed, num_threads, well_mixed)) {
         nob_log(NOB_ERROR, "Failed to initialize BF10 spatial soup");
         return 1;
     }

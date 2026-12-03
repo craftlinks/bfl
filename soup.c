@@ -36,6 +36,7 @@ typedef struct {
     size_t num_pairs;
     size_t max_steps;
     size_t wstart;
+    SoupVmKind vm;
     size_t num_threads;
     bool shutdown;
 
@@ -63,7 +64,7 @@ static void execute_pair_range(PoolShared *sh, size_t tid)
         memcpy(buf, sh->soup[a].bytes, BF10_TAPE_SIZE);
         memcpy(buf + BF10_TAPE_SIZE, sh->soup[b].bytes, BF10_TAPE_SIZE);
 
-        total_steps += bf10_run_pair(buf, sh->max_steps, sh->wstart);
+        total_steps += bf_soup_run_pair(sh->vm, buf, sh->max_steps, sh->wstart);
 
         memcpy(sh->soup[a].bytes, buf, BF10_TAPE_SIZE);
         memcpy(sh->soup[b].bytes, buf + BF10_TAPE_SIZE, BF10_TAPE_SIZE);
@@ -377,8 +378,9 @@ static bool write_mosaic_png(const char *path, const BF10Tape *soup, size_t n)
 static void print_usage(const char *prog)
 {
     printf("Usage: %s [options]\n\n", prog);
-    printf("BF10 Two-Tape Symbiogenesis Primordial Soup\n\n");
+    printf("BFL Two-Tape Symbiogenesis Primordial Soup (bf10 / bf7)\n\n");
     printf("Options:\n");
+    printf("  --vm <bf10|bf7>         Interaction VM (default: bf10)\n");
     printf("  -n <N>                  Soup size in 64-byte tapes (even, default: %d)\n", DEFAULT_SOUP_SIZE);
     printf("  -e <epochs>             Number of interaction epochs (default: %d)\n", DEFAULT_EPOCHS);
     printf("  --max-steps <N>         Max steps per paired interaction (default: %d)\n", DEFAULT_MAX_STEPS);
@@ -481,6 +483,7 @@ int main(int argc, char **argv)
     size_t epochs = DEFAULT_EPOCHS;
     size_t max_steps = DEFAULT_MAX_STEPS;
     size_t wstart = 0;
+    SoupVmKind vm = SOUP_VM_BF10;
     size_t num_threads = default_soup_threads();
     size_t log_every = DEFAULT_LOG_EVERY;
     double mut_rate = DEFAULT_MUT_RATE;
@@ -493,6 +496,15 @@ int main(int argc, char **argv)
         if (strcmp(flag, "-h") == 0 || strcmp(flag, "--help") == 0) {
             print_usage(program_name);
             return 0;
+        } else if (strcmp(flag, "--vm") == 0) {
+            const char *vm_str = NULL;
+            if (!flag_str(&argc, &argv, &vm_str)) return 1;
+            if (strcmp(vm_str, "bf10") == 0) vm = SOUP_VM_BF10;
+            else if (strcmp(vm_str, "bf7") == 0) vm = SOUP_VM_BF7;
+            else {
+                nob_log(NOB_ERROR, "Unknown --vm '%s' (expected bf10 or bf7)", vm_str);
+                return 1;
+            }
         } else if (strcmp(flag, "-n") == 0) {
             if (!flag_size(&argc, &argv, &soup_size)) return 1;
         } else if (strcmp(flag, "-e") == 0) {
@@ -558,8 +570,8 @@ int main(int argc, char **argv)
         }
     }
 
-    nob_log(NOB_INFO, "BF10 Soup: N=%zu tapes, epochs=%zu, wstart=%zu, max_steps=%zu, mut=%.6f, seed=%llu, threads=%zu",
-            soup_size, epochs, wstart, max_steps, mut_rate, (unsigned long long)seed, num_threads);
+    nob_log(NOB_INFO, "BFL Soup [%s]: N=%zu tapes, epochs=%zu, wstart=%zu, max_steps=%zu, mut=%.6f, seed=%llu, threads=%zu",
+            soup_vm_name(vm), soup_size, epochs, wstart, max_steps, mut_rate, (unsigned long long)seed, num_threads);
 
     PoolShared shared = {
         .soup = soup,
@@ -567,6 +579,7 @@ int main(int argc, char **argv)
         .num_pairs = num_pairs,
         .max_steps = max_steps,
         .wstart = wstart,
+        .vm = vm,
         .num_threads = num_threads,
         .shutdown = false,
         .thread_steps = thread_steps,

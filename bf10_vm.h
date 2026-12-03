@@ -251,4 +251,97 @@ static inline size_t bf10_run_pair(uint8_t tape[BF10_PAIR_SIZE], size_t max_step
     return steps;
 }
 
+/* --------------------------------------------------------------------------
+ * BF7 Inertial Streaming-Head 128-Byte Two-Tape Interaction VM
+ * -------------------------------------------------------------------------- */
+
+typedef enum {
+    SOUP_VM_BF10 = 0,
+    SOUP_VM_BF7,
+} SoupVmKind;
+
+static inline const char *soup_vm_name(SoupVmKind vm)
+{
+    return (vm == SOUP_VM_BF7) ? "bf7" : "bf10";
+}
+
+static inline size_t bf7_soup_eval(uint8_t tape[BF10_PAIR_SIZE], size_t max_steps, size_t wstart)
+{
+    size_t read_head = 0;
+    size_t write_head = wstart & BF10_PAIR_MASK;
+    int ins_head = 0;
+    int read_dir = 1;
+    int write_dir = 1;
+    int ins_dir = 1;
+    int write_delta = 0;
+    size_t steps = 0;
+
+    while (steps < max_steps && ins_head >= 0 && ins_head < BF10_PAIR_SIZE) {
+        BF10Inst op = (BF10Inst)tape[ins_head];
+        switch (op) {
+            case BF10_O:
+                break;
+            case BF10_MRL:
+                read_dir = -1;
+                break;
+            case BF10_MRR:
+                read_dir = 1;
+                break;
+            case BF10_MWL:
+                write_dir = -1;
+                break;
+            case BF10_MWR:
+                write_dir = 1;
+                break;
+            case BF10_MIL:
+                if (tape[read_head] != 0) ins_dir = -1;
+                break;
+            case BF10_MIR:
+                if (tape[read_head] != 0) ins_dir = 1;
+                break;
+            case BF10_S: {
+                size_t tmp = read_head;
+                read_head = write_head;
+                write_head = tmp;
+                break;
+            }
+            case BF10_WP:
+                write_delta = 1;
+                break;
+            case BF10_WE:
+                write_delta = 0;
+                break;
+            case BF10_WM:
+                write_delta = -1;
+                break;
+            case BF10_INST_COUNT:
+            default:
+                return steps + 1;
+        }
+
+        int v = (int)tape[read_head] + write_delta;
+        if (v < 0) v = BF10_INST_COUNT - 1;
+        else if (v >= BF10_INST_COUNT) v = 0;
+        tape[write_head] = (uint8_t)v;
+
+        read_head = (read_head + (size_t)read_dir) & BF10_PAIR_MASK;
+        write_head = (write_head + (size_t)write_dir) & BF10_PAIR_MASK;
+        ins_head += ins_dir;
+        steps++;
+    }
+    return steps;
+}
+
+static inline size_t bf_soup_run_pair(
+    SoupVmKind vm,
+    uint8_t tape[BF10_PAIR_SIZE],
+    size_t max_steps,
+    size_t wstart)
+{
+    if (vm == SOUP_VM_BF7) {
+        return bf7_soup_eval(tape, max_steps, wstart);
+    }
+    return bf10_run_pair(tape, max_steps, wstart);
+}
+
 #endif // BF10_VM_H_

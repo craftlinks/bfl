@@ -1,6 +1,7 @@
 #include <assert.h>
 #include <errno.h>
 #include <limits.h>
+#include <math.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -857,8 +858,9 @@ static bool ensure_dir_recursive(const char *path)
     return nob_mkdir_if_not_exists(buf);
 }
 
-static FILE *open_unique_trace_file(
+static FILE *open_unique_named_trace_file(
     const char *out_dir,
+    const char *prefix,
     size_t ex_number,
     size_t cycle_number,
     BFL bf,
@@ -872,11 +874,20 @@ static FILE *open_unique_trace_file(
     }
 
     for (int discriminator = 0; discriminator < 1000; ++discriminator) {
-        if (discriminator == 0) {
-            snprintf(file_path, 512, "%s/%zu-%zu.txt", dir_path, cycle_number, ex_number);
+        if (prefix && prefix[0] != '\0') {
+            if (discriminator == 0) {
+                snprintf(file_path, 512, "%s/%s-%zu-%zu.txt", dir_path, prefix, cycle_number, ex_number);
+            } else {
+                snprintf(file_path, 512, "%s/%s-%zu-%zu_%d.txt",
+                         dir_path, prefix, cycle_number, ex_number, discriminator);
+            }
         } else {
-            snprintf(file_path, 512, "%s/%zu-%zu_%d.txt",
-                     dir_path, cycle_number, ex_number, discriminator);
+            if (discriminator == 0) {
+                snprintf(file_path, 512, "%s/%zu-%zu.txt", dir_path, cycle_number, ex_number);
+            } else {
+                snprintf(file_path, 512, "%s/%zu-%zu_%d.txt",
+                         dir_path, cycle_number, ex_number, discriminator);
+            }
         }
 
         FILE *test = fopen(file_path, "r");
@@ -892,6 +903,16 @@ static FILE *open_unique_trace_file(
 
     nob_log(NOB_ERROR, "Could not create unique file name in %s", dir_path);
     return NULL;
+}
+
+static FILE *open_unique_trace_file(
+    const char *out_dir,
+    size_t ex_number,
+    size_t cycle_number,
+    BFL bf,
+    char file_path[512])
+{
+    return open_unique_named_trace_file(out_dir, NULL, ex_number, cycle_number, bf, file_path);
 }
 
 static bool write_tape_line(FILE *file, const uint8_t tape[MAX_TAPE_SIZE])
@@ -1003,6 +1024,238 @@ static bool dump_histo_to_file(
         fclose(file);
     }
     return true;
+}
+
+static bool write_complex_trace(
+    const char *out_dir,
+    const Programs *programs,
+    const Program *init_p,
+    size_t score,
+    size_t ex_number,
+    size_t cycle_number,
+    bool used_brent,
+    BFL bf,
+    EvalFn eval)
+{
+    char prefix[64];
+    snprintf(prefix, sizeof(prefix), "cx-%zu", score);
+
+    char file_path[512];
+    FILE *file = open_unique_named_trace_file(out_dir, prefix, ex_number, cycle_number, bf, file_path);
+    if (!file) return false;
+
+    if (!used_brent) {
+        size_t limit = programs->count;
+        if (limit > 8192) limit = 8192;
+        for (size_t i = 0; i < limit; ++i) {
+            if (!write_tape_line(file, programs->items[i].tape)) {
+                fclose(file);
+                return false;
+            }
+        }
+    } else {
+        size_t total_steps = (cycle_number > 0) ? (ex_number + 1) : ex_number;
+        if (total_steps > 4096) total_steps = 4096;
+        Program cur = *init_p;
+        Program next;
+        if (!write_tape_line(file, cur.tape)) {
+            fclose(file);
+            return false;
+        }
+        for (size_t step = 0; step < total_steps; ++step) {
+            eval(&cur, &next);
+            if (!write_tape_line(file, next.tape)) {
+                fclose(file);
+                return false;
+            }
+            cur = next;
+        }
+    }
+
+    fclose(file);
+    return true;
+}
+
+/* --------------------------------------------------------------------------
+ * Compression-Based Class-4 Complexity Scorer (pure-C LZ77 on delta stream)
+ * -------------------------------------------------------------------------- */
+
+#define COMPLEX_MAX_WINDOW 512
+#define LZ_WINDOW          4096
+#define LZ_HASH_SIZE       4096
+#define LZ_HASH_MASK       (LZ_HASH_SIZE - 1)
+#define LZ_MIN_MATCH       3
+#define LZ_MAX_MATCH       258
+#define LZ_MAX_CHAIN       8
+
+typedef struct {
+    uint8_t raw[COMPLEX_MAX_WINDOW * MAX_TAPE_SIZE];
+    uint8_t delta[COMPLEX_MAX_WINDOW * MAX_TAPE_SIZE];
+    int32_t head[LZ_HASH_SIZE];
+    int32_t prev[COMPLEX_MAX_WINDOW * MAX_TAPE_SIZE];
+} ComplexityScratch;
+
+typedef struct {
+    size_t score;
+    size_t active_cols;
+    size_t lz_delta_tokens;
+    size_t lz_raw_tokens;
+    size_t window_rows;
+    double shannon_delta;
+} ComplexityMetrics;
+
+static inline uint32_t lz_hash3(const uint8_t *p)
+{
+    return (((uint32_t)p[0] * 257u) ^ ((uint32_t)p[1] * 65537u) ^ ((uint32_t)p[2] * 16777259u)) & LZ_HASH_MASK;
+}
+
+static size_t lz77_count_tokens(
+    const uint8_t *buf,
+    size_t len,
+    int32_t head[LZ_HASH_SIZE],
+    int32_t *prev)
+{
+    memset(head, -1, sizeof(int32_t) * LZ_HASH_SIZE);
+    size_t tokens = 0;
+    size_t i = 0;
+
+    while (i < len) {
+        if (i + LZ_MIN_MATCH > len) {
+            tokens++;
+            i++;
+            continue;
+        }
+
+        uint32_t h = lz_hash3(buf + i);
+        int32_t cand = head[h];
+        size_t best_len = 0;
+        size_t max_len = len - i;
+        if (max_len > LZ_MAX_MATCH) max_len = LZ_MAX_MATCH;
+
+        int chain = 0;
+        while (cand >= 0 && chain < LZ_MAX_CHAIN) {
+            size_t dist = i - (size_t)cand;
+            if (dist > LZ_WINDOW) break;
+            if (buf[cand] == buf[i] && buf[cand + 1] == buf[i + 1] && buf[cand + 2] == buf[i + 2]) {
+                size_t mlen = 3;
+                while (mlen < max_len && buf[(size_t)cand + mlen] == buf[i + mlen]) {
+                    mlen++;
+                }
+                if (mlen > best_len) {
+                    best_len = mlen;
+                    if (best_len == max_len) break;
+                }
+            }
+            cand = prev[cand];
+            chain++;
+        }
+
+        prev[i] = head[h];
+        head[h] = (int32_t)i;
+
+        if (best_len >= LZ_MIN_MATCH) {
+            tokens++;
+            size_t insert_limit = (best_len <= 32) ? best_len : 8;
+            for (size_t k = 1; k < insert_limit && (i + k + LZ_MIN_MATCH) <= len; ++k) {
+                uint32_t hk = lz_hash3(buf + i + k);
+                prev[i + k] = head[hk];
+                head[hk] = (int32_t)(i + k);
+            }
+            i += best_len;
+        } else {
+            tokens++;
+            i++;
+        }
+    }
+
+    return tokens;
+}
+
+static ComplexityMetrics score_complexity(
+    ComplexityScratch *sc,
+    const Programs *programs,
+    const Program *init_p,
+    size_t ex_number,
+    size_t cycle_number,
+    bool used_brent,
+    EvalFn eval)
+{
+    ComplexityMetrics m = {0};
+
+    size_t total_gens = (cycle_number > 0) ? (ex_number + 2) : (ex_number + 1);
+    size_t win = (total_gens > COMPLEX_MAX_WINDOW) ? COMPLEX_MAX_WINDOW : total_gens;
+    if (win < 18) return m;
+
+    if (!used_brent && programs->count >= win) {
+        for (size_t t = 0; t < win; ++t) {
+            memcpy(sc->raw + t * MAX_TAPE_SIZE, programs->items[t].tape, MAX_TAPE_SIZE);
+        }
+    } else {
+        Program cur = *init_p;
+        Program next;
+        memcpy(sc->raw, cur.tape, MAX_TAPE_SIZE);
+        for (size_t t = 1; t < win; ++t) {
+            eval(&cur, &next);
+            memcpy(sc->raw + t * MAX_TAPE_SIZE, next.tape, MAX_TAPE_SIZE);
+            cur = next;
+        }
+    }
+
+    // Skip first 2 startup generations so random seed bytes don't inflate complexity
+    size_t rows = win - 2;
+    uint16_t col_changes[MAX_TAPE_SIZE] = {0};
+    size_t nz_counts[BF_INST_COUNT] = {0};
+    size_t total_nz = 0;
+
+    for (size_t r = 0; r < rows; ++r) {
+        const uint8_t *prev_row = sc->raw + (r + 1) * MAX_TAPE_SIZE;
+        const uint8_t *curr_row = sc->raw + (r + 2) * MAX_TAPE_SIZE;
+        uint8_t *drow = sc->delta + r * MAX_TAPE_SIZE;
+        for (size_t x = 0; x < MAX_TAPE_SIZE; ++x) {
+            uint8_t c = curr_row[x];
+            if (c == prev_row[x]) {
+                drow[x] = 0;
+            } else {
+                drow[x] = (uint8_t)(c + 1);
+                col_changes[x]++;
+                nz_counts[c % BF_INST_COUNT]++;
+                total_nz++;
+            }
+        }
+    }
+
+    size_t active_cols = 0;
+    for (size_t x = 0; x < MAX_TAPE_SIZE; ++x) {
+        if (col_changes[x] >= 2) active_cols++;
+    }
+    if (active_cols == 0 || total_nz == 0) return m;
+
+    double h_delta = 0.0;
+    double d_total_nz = (double)total_nz;
+    for (int op = 0; op < BF_INST_COUNT; ++op) {
+        if (nz_counts[op] > 0) {
+            double p = (double)nz_counts[op] / d_total_nz;
+            h_delta -= p * log2(p);
+        }
+    }
+
+    size_t stream_len = rows * MAX_TAPE_SIZE;
+    size_t lz_delta = lz77_count_tokens(sc->delta, stream_len, sc->head, sc->prev);
+    size_t lz_raw   = lz77_count_tokens(sc->raw + 2 * MAX_TAPE_SIZE, stream_len, sc->head, sc->prev);
+
+    double tokens_per_row  = (double)lz_delta / (double)rows;
+    double col_factor      = (double)active_cols / (double)MAX_TAPE_SIZE;
+    double entropy_factor  = h_delta / 3.4594316186372973;
+    double duration_factor = (rows >= 128) ? 1.0 : ((double)rows / 128.0);
+    double raw_score       = 100.0 * tokens_per_row * col_factor * (0.4 + 0.6 * entropy_factor) * duration_factor;
+
+    m.score           = (size_t)(raw_score + 0.5);
+    m.active_cols     = active_cols;
+    m.lz_delta_tokens = lz_delta;
+    m.lz_raw_tokens   = lz_raw;
+    m.window_rows     = rows;
+    m.shannon_delta   = h_delta;
+    return m;
 }
 
 /* --------------------------------------------------------------------------
@@ -1185,6 +1438,7 @@ typedef struct {
     BFL bfl;
     const char *out_dir;
     bool clean_cycle;
+    bool hunt_complex;
     EvalFn eval;
 
     _Atomic size_t next_chunk;
@@ -1192,6 +1446,8 @@ typedef struct {
     _Atomic size_t next_progress;
     _Atomic size_t highest_cycle;
     _Atomic size_t highest_exec;
+    _Atomic size_t highest_complexity;
+    _Atomic size_t cx_candidates;
     pthread_mutex_t record_mu;
 } SearchShared;
 
@@ -1206,16 +1462,20 @@ static void record_if_best(
     SearchShared *shared,
     const Programs *programs,
     const Program *init_p,
-    RunResult res)
+    RunResult res,
+    const ComplexityMetrics *cx)
 {
     size_t hc = atomic_load_explicit(&shared->highest_cycle, memory_order_relaxed);
     size_t he = atomic_load_explicit(&shared->highest_exec, memory_order_relaxed);
-    if (res.cycle_number <= hc && res.ex_number <= he) return;
+    size_t hx = atomic_load_explicit(&shared->highest_complexity, memory_order_relaxed);
+    bool maybe_cx = (cx != NULL) && (cx->score > hx);
+    if (res.cycle_number <= hc && res.ex_number <= he && !maybe_cx) return;
 
     pthread_mutex_lock(&shared->record_mu);
 
     bool new_hc = res.cycle_number > atomic_load_explicit(&shared->highest_cycle, memory_order_relaxed);
     bool new_he = res.ex_number > atomic_load_explicit(&shared->highest_exec, memory_order_relaxed);
+    bool new_cx = (cx != NULL) && (cx->score > atomic_load_explicit(&shared->highest_complexity, memory_order_relaxed));
 
     if (new_hc || new_he) {
         if (res.used_brent) {
@@ -1238,6 +1498,20 @@ static void record_if_best(
         }
     }
 
+    if (new_cx) {
+        atomic_store_explicit(&shared->highest_complexity, cx->score, memory_order_relaxed);
+        write_complex_trace(shared->out_dir, programs, init_p, cx->score,
+                            res.ex_number, res.cycle_number, res.used_brent,
+                            shared->bfl, shared->eval);
+        char dna[MAX_TAPE_SIZE + 1];
+        format_tape(init_p->tape, dna);
+        nob_log(NOB_INFO,
+                "Class-4 record! score=%zu active_cols=%zu/64 lz_delta=%.2f/row H_delta=%.2f cycle=%zu seq=%zu DNA=%s",
+                cx->score, cx->active_cols,
+                (cx->window_rows > 0) ? ((double)cx->lz_delta_tokens / (double)cx->window_rows) : 0.0,
+                cx->shannon_delta, res.cycle_number, res.ex_number, dna);
+    }
+
     pthread_mutex_unlock(&shared->record_mu);
 }
 
@@ -1250,6 +1524,16 @@ static void *search_worker(void *arg)
     tape_set_init(&seen);
 
     Programs programs = {0};
+    ComplexityScratch *cx_scratch = NULL;
+    if (shared->hunt_complex) {
+        cx_scratch = calloc(1, sizeof(ComplexityScratch));
+        if (!cx_scratch) {
+            nob_log(NOB_ERROR, "Failed to allocate complexity scratch buffer");
+            tape_set_free(&seen);
+            return NULL;
+        }
+    }
+
     Rng rng;
 
     for (;;) {
@@ -1273,7 +1557,16 @@ static void *search_worker(void *arg)
             hist_add(&ctx->pcls, res.cycle_number, shared->cutoff_cycle_length, &init_p);
             hist_add(&ctx->psls, res.ex_number, shared->cutoff_sequence_length, &init_p);
 
-            record_if_best(shared, &programs, &init_p, res);
+            ComplexityMetrics cx = {0};
+            const ComplexityMetrics *cx_ptr = NULL;
+            if (cx_scratch && (res.ex_number >= 32 || res.cycle_number >= 16)) {
+                cx = score_complexity(cx_scratch, &programs, &init_p,
+                                      res.ex_number, res.cycle_number, res.used_brent, shared->eval);
+                atomic_fetch_add_explicit(&shared->cx_candidates, 1, memory_order_relaxed);
+                cx_ptr = &cx;
+            }
+
+            record_if_best(shared, &programs, &init_p, res, cx_ptr);
         }
 
         size_t done = atomic_fetch_add_explicit(&shared->completed, chunk_len, memory_order_relaxed) + chunk_len;
@@ -1282,10 +1575,18 @@ static void *search_worker(void *arg)
             pthread_mutex_lock(&shared->record_mu);
             next_p = atomic_load_explicit(&shared->next_progress, memory_order_relaxed);
             while (done >= next_p && next_p <= shared->total_search) {
-                nob_log(NOB_INFO, "experiments: %zu / %zu (best cycle: %zu, best seq: %zu)",
-                        done, shared->total_search,
-                        atomic_load_explicit(&shared->highest_cycle, memory_order_relaxed),
-                        atomic_load_explicit(&shared->highest_exec, memory_order_relaxed));
+                if (shared->hunt_complex) {
+                    nob_log(NOB_INFO, "experiments: %zu / %zu (best cycle: %zu, best seq: %zu, best cx: %zu)",
+                            done, shared->total_search,
+                            atomic_load_explicit(&shared->highest_cycle, memory_order_relaxed),
+                            atomic_load_explicit(&shared->highest_exec, memory_order_relaxed),
+                            atomic_load_explicit(&shared->highest_complexity, memory_order_relaxed));
+                } else {
+                    nob_log(NOB_INFO, "experiments: %zu / %zu (best cycle: %zu, best seq: %zu)",
+                            done, shared->total_search,
+                            atomic_load_explicit(&shared->highest_cycle, memory_order_relaxed),
+                            atomic_load_explicit(&shared->highest_exec, memory_order_relaxed));
+                }
                 next_p += 500000;
                 atomic_store_explicit(&shared->next_progress, next_p, memory_order_relaxed);
             }
@@ -1293,6 +1594,7 @@ static void *search_worker(void *arg)
         }
     }
 
+    free(cx_scratch);
     nob_da_free(programs);
     tape_set_free(&seen);
     ctx->ok = true;
@@ -1322,6 +1624,8 @@ static void print_usage(const char *prog)
     printf("  --seed <u64>    Deterministic RNG seed (default: current time)\n");
     printf("  --len <1..64>   Active random program length in instructions (default: %d)\n", DEFAULT_PROG_LEN);
     printf("  --clean-vm      For bf6: hash init_p at step 0 and allow MIR jump from pos 0\n");
+    printf("  --hunt-complex  Score non-odometer Class-4 complexity via LZ77 delta compression\n");
+    printf("  -hx <N>         Initial record threshold for Class-4 complexity score (default: 50)\n");
     printf("  -h, --help      Show this help message\n");
 }
 
@@ -1411,6 +1715,7 @@ int main(int argc, char **argv)
     size_t do_search = DO_SEARCH;
     size_t highest_cycle_number = 66;
     size_t highest_execution_number = 200;
+    size_t highest_complexity = 50;
     size_t cutoff_cycle_length = 30;
     size_t cutoff_sequence_length = 100;
     size_t cutoff_counter = 1;
@@ -1422,6 +1727,7 @@ int main(int argc, char **argv)
     const char *out_dir = ".";
     const char *file_name = NULL;
     bool clean_vm = false;
+    bool hunt_complex = false;
 
     while (argc > 0) {
         const char *flag = argv[0];
@@ -1461,6 +1767,11 @@ int main(int argc, char **argv)
         } else if (strcmp(flag, "--clean-vm") == 0) {
             (void)nob_shift(argv, argc);
             clean_vm = true;
+        } else if (strcmp(flag, "--hunt-complex") == 0) {
+            (void)nob_shift(argv, argc);
+            hunt_complex = true;
+        } else if (strcmp(flag, "-hx") == 0) {
+            if (!flag_size(&argc, &argv, &highest_complexity)) return 1;
         } else {
             nob_log(NOB_ERROR, "Unknown flag: %s (use --help for usage)", flag);
             return 1;
@@ -1495,6 +1806,7 @@ int main(int argc, char **argv)
         TapeSet seen;
         tape_set_init(&seen);
         Programs programs = {0};
+        ComplexityScratch *cx_scratch = hunt_complex ? calloc(1, sizeof(ComplexityScratch)) : NULL;
 
         int8_t char_lut[256];
         init_char_lut(char_lut);
@@ -1543,18 +1855,34 @@ int main(int argc, char **argv)
                     highest_execution_number = res.ex_number;
                 }
             }
+
+            if (cx_scratch && (res.ex_number >= 32 || res.cycle_number >= 16)) {
+                ComplexityMetrics cx = score_complexity(cx_scratch, &programs, &init_p,
+                                                        res.ex_number, res.cycle_number, res.used_brent, eval);
+                nob_log(NOB_INFO, "Class-4 score=%zu active_cols=%zu/64 lz_delta=%.2f/row H_delta=%.2f",
+                        cx.score, cx.active_cols,
+                        (cx.window_rows > 0) ? ((double)cx.lz_delta_tokens / (double)cx.window_rows) : 0.0,
+                        cx.shannon_delta);
+                if (cx.score >= highest_complexity) {
+                    write_complex_trace(out_dir, &programs, &init_p, cx.score,
+                                        res.ex_number, res.cycle_number, res.used_brent, bfl, eval);
+                    highest_complexity = cx.score;
+                }
+            }
         }
 
         fclose(file);
+        free(cx_scratch);
         nob_da_free(programs);
         tape_set_free(&seen);
     } else if (do_search > 0) {
         size_t total_chunks = (do_search + WORK_CHUNK_SIZE - 1) / WORK_CHUNK_SIZE;
         if (num_threads > total_chunks) num_threads = total_chunks;
 
-        nob_log(NOB_INFO, "Starting Experiment: vm=%s, %zu programs, %zu thread(s), seed=%llu, len=%zu%s",
+        nob_log(NOB_INFO, "Starting Experiment: vm=%s, %zu programs, %zu thread(s), seed=%llu, len=%zu%s%s",
                 bfl_names[bfl], do_search, num_threads, (unsigned long long)seed, prog_len,
-                (bfl == BFL6 && clean_vm) ? ", clean-vm" : "");
+                (bfl == BFL6 && clean_vm) ? ", clean-vm" : "",
+                hunt_complex ? ", hunt-complex" : "");
 
         SearchShared shared = {
             .total_search = do_search,
@@ -1566,6 +1894,7 @@ int main(int argc, char **argv)
             .bfl = bfl,
             .out_dir = out_dir,
             .clean_cycle = clean_cycle,
+            .hunt_complex = hunt_complex,
             .eval = eval,
         };
         atomic_init(&shared.next_chunk, 0);
@@ -1573,6 +1902,8 @@ int main(int argc, char **argv)
         atomic_init(&shared.next_progress, 500000);
         atomic_init(&shared.highest_cycle, highest_cycle_number);
         atomic_init(&shared.highest_exec, highest_execution_number);
+        atomic_init(&shared.highest_complexity, highest_complexity);
+        atomic_init(&shared.cx_candidates, 0);
         pthread_mutex_init(&shared.record_mu, NULL);
 
         WorkerCtx *workers = calloc(num_threads, sizeof(WorkerCtx));
@@ -1623,6 +1954,12 @@ int main(int argc, char **argv)
             hist_merge(&psls, &workers[i].psls);
             hist_free(&workers[i].pcls);
             hist_free(&workers[i].psls);
+        }
+
+        if (hunt_complex) {
+            nob_log(NOB_INFO, "Class-4 summary: scored %zu candidates, peak complexity score=%zu",
+                    atomic_load_explicit(&shared.cx_candidates, memory_order_relaxed),
+                    atomic_load_explicit(&shared.highest_complexity, memory_order_relaxed));
         }
 
         free(workers);
