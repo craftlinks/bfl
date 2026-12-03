@@ -19,6 +19,7 @@
 #define MAX_TAPE_SIZE      64
 #define TAPE_MASK          (MAX_TAPE_SIZE - 1)
 #define MAX_INST_COUNT     25600
+#define BF7_MAX_INST_COUNT 4096
 #define MAX_EX_NUMBER      2000000
 #define DO_SEARCH          10000000
 #define DEFAULT_PROG_LEN   48
@@ -44,7 +45,7 @@ typedef enum {
     WE,
     WM,
     BF_INST_COUNT
-} BF6;
+} BFInst;
 
 static_assert(BF_INST_COUNT == 11, "Amount of instructions has changed");
 
@@ -70,6 +71,8 @@ typedef enum {
     BFL5,
     BFL6,
     BFL7,
+    BFL8,
+    BFL9,
     BFL_COUNT
 } BFL;
 
@@ -81,6 +84,8 @@ static const char *const bfl_names[BFL_COUNT] = {
     [BFL5] = "bf5",
     [BFL6] = "bf6",
     [BFL7] = "bf7",
+    [BFL8] = "bf8",
+    [BFL9] = "bf9",
 };
 
 typedef struct {
@@ -93,6 +98,8 @@ typedef struct {
     size_t count;
     size_t capacity;
 } Programs;
+
+typedef void (*EvalFn)(const Program *restrict source, Program *restrict result);
 
 /* --------------------------------------------------------------------------
  * Fast lock-free PRNG (xoshiro256** seeded via splitmix64)
@@ -411,10 +418,59 @@ static void hist_print(const Histogram *hist)
 }
 
 /* --------------------------------------------------------------------------
- * BF6 Virtual Machine (classic parity mode + optional --clean-vm mode)
+ * BF Virtual Machines: bf6 (classic/clean), bf7, bf8, bf9
  * -------------------------------------------------------------------------- */
 
-static void evaluate_bf6(const Program *restrict source, Program *restrict result, bool clean_vm)
+static inline uint8_t find_matching_mir(const uint8_t *src, size_t ins_head, uint8_t jump_cache[MAX_TAPE_SIZE], bool *cache_ready)
+{
+    if (!*cache_ready) {
+        memset(jump_cache, 0xFF, MAX_TAPE_SIZE);
+        *cache_ready = true;
+    }
+    uint8_t target = jump_cache[ins_head];
+    if (target == 0xFF) {
+        size_t pos = ins_head;
+        int depth = 1;
+        while (depth > 0 && pos > 0) {
+            pos--;
+            uint8_t op = src[pos];
+            if (op == MIL) depth++;
+            else if (op == MIR) depth--;
+        }
+        target = (uint8_t)pos;
+        jump_cache[ins_head] = target;
+    }
+    return target;
+}
+
+static inline uint8_t find_matching_mil(const uint8_t *src, size_t ins_head, uint8_t jump_cache[MAX_TAPE_SIZE], bool *cache_ready)
+{
+    if (!*cache_ready) {
+        memset(jump_cache, 0xFF, MAX_TAPE_SIZE);
+        *cache_ready = true;
+    }
+    uint8_t target = jump_cache[ins_head];
+    if (target == 0xFF) {
+        size_t pos = ins_head;
+        int depth = 1;
+        while (depth > 0) {
+            pos++;
+            if (pos >= MAX_TAPE_SIZE) {
+                pos = MAX_TAPE_SIZE;
+                break;
+            }
+            uint8_t op = src[pos];
+            if (op == MIR) depth++;
+            else if (op == MIL) depth--;
+        }
+        target = (uint8_t)pos;
+        jump_cache[ins_head] = target;
+    }
+    return target;
+}
+
+// BF6: Classic dual-tape Brainfuck constructor (blank child tape)
+static inline void evaluate_bf6_impl(const Program *restrict source, Program *restrict result, bool clean_vm)
 {
     const uint8_t *restrict src = source->tape;
     uint8_t *restrict dst = result->tape;
@@ -427,12 +483,11 @@ static void evaluate_bf6(const Program *restrict source, Program *restrict resul
     size_t ins_head = 0;
     size_t ins_count = 0;
 
-    // Lazy bracket jump target cache: 0xFF = uncomputed, MAX_TAPE_SIZE = halt/OOB
     uint8_t jump_cache[MAX_TAPE_SIZE];
     bool cache_ready = false;
 
     while (ins_count < MAX_INST_COUNT && ins_head < MAX_TAPE_SIZE) {
-        BF6 instruction = (BF6)src[ins_head];
+        BFInst instruction = (BFInst)src[ins_head];
         switch (instruction) {
             case O:
                 ins_head++;
@@ -455,59 +510,16 @@ static void evaluate_bf6(const Program *restrict source, Program *restrict resul
                 break;
             case MIL:
                 if (src[read_head] != 0) {
-                    if (ins_head == 0) {
-                        // src and read_head never change while spinning at 0
-                        return;
-                    }
-                    if (!cache_ready) {
-                        memset(jump_cache, 0xFF, sizeof(jump_cache));
-                        cache_ready = true;
-                    }
-                    uint8_t target = jump_cache[ins_head];
-                    if (target == 0xFF) {
-                        size_t pos = ins_head;
-                        int depth = 1;
-                        while (depth > 0 && pos > 0) {
-                            pos--;
-                            uint8_t op = src[pos];
-                            if (op == MIL) depth++;
-                            else if (op == MIR) depth--;
-                        }
-                        target = (uint8_t)pos;
-                        jump_cache[ins_head] = target;
-                    }
-                    ins_head = target;
+                    if (ins_head == 0) return;
+                    ins_head = find_matching_mir(src, ins_head, jump_cache, &cache_ready);
                 } else {
                     ins_head++;
                 }
                 break;
             case MIR:
                 if (src[read_head] == 0) {
-                    if (!clean_vm && ins_head == 0) {
-                        // Preserves original `ins_head > 0` guard (infinite no-op spin at 0)
-                        return;
-                    }
-                    if (!cache_ready) {
-                        memset(jump_cache, 0xFF, sizeof(jump_cache));
-                        cache_ready = true;
-                    }
-                    uint8_t target = jump_cache[ins_head];
-                    if (target == 0xFF) {
-                        size_t pos = ins_head;
-                        int depth = 1;
-                        while (depth > 0) {
-                            pos++;
-                            if (pos >= MAX_TAPE_SIZE) {
-                                pos = MAX_TAPE_SIZE;
-                                break;
-                            }
-                            uint8_t op = src[pos];
-                            if (op == MIR) depth++;
-                            else if (op == MIL) depth--;
-                        }
-                        target = (uint8_t)pos;
-                        jump_cache[ins_head] = target;
-                    }
+                    if (!clean_vm && ins_head == 0) return;
+                    uint8_t target = find_matching_mil(src, ins_head, jump_cache, &cache_ready);
                     if (target >= MAX_TAPE_SIZE) return;
                     ins_head = target;
                 } else {
@@ -543,6 +555,280 @@ static void evaluate_bf6(const Program *restrict source, Program *restrict resul
                 exit(1);
         }
         ins_count++;
+    }
+}
+
+static void evaluate_bf6_classic(const Program *restrict source, Program *restrict result)
+{
+    evaluate_bf6_impl(source, result, false);
+}
+
+static void evaluate_bf6_clean(const Program *restrict source, Program *restrict result)
+{
+    evaluate_bf6_impl(source, result, true);
+}
+
+// BF7: Inertial streaming heads with conditional l/r instruction-direction bounce
+static void evaluate_bf7(const Program *restrict source, Program *restrict result)
+{
+    const uint8_t *restrict src = source->tape;
+    uint8_t *restrict dst = result->tape;
+
+    memset(dst, 0, MAX_TAPE_SIZE);
+    result->ex_number = source->ex_number + 1;
+
+    size_t read_head = 0;
+    size_t write_head = 0;
+    int ins_head = 0;
+    int read_dir = 1;
+    int write_dir = 1;
+    int ins_dir = 1;
+    int write_delta = 0;
+
+    for (size_t ins_count = 0; ins_count < BF7_MAX_INST_COUNT; ++ins_count) {
+        if (ins_head < 0 || ins_head >= MAX_TAPE_SIZE) break;
+
+        BFInst instruction = (BFInst)src[ins_head];
+        switch (instruction) {
+            case O:
+                break;
+            case MRL:
+                read_dir = -1;
+                break;
+            case MRR:
+                read_dir = 1;
+                break;
+            case MWL:
+                write_dir = -1;
+                break;
+            case MWR:
+                write_dir = 1;
+                break;
+            case MIL:
+                if (src[read_head] != 0) ins_dir = -1;
+                break;
+            case MIR:
+                if (src[read_head] != 0) ins_dir = 1;
+                break;
+            case S: {
+                size_t tmp = read_head;
+                read_head = write_head;
+                write_head = tmp;
+                break;
+            }
+            case WP:
+                write_delta = 1;
+                break;
+            case WE:
+                write_delta = 0;
+                break;
+            case WM:
+                write_delta = -1;
+                break;
+            case BF_INST_COUNT:
+            default:
+                nob_log(NOB_ERROR, "Impossible instruction %u at %d", (unsigned)instruction, ins_head);
+                exit(1);
+        }
+
+        int v = (int)src[read_head] + write_delta;
+        if (v < 0) v = BF_INST_COUNT - 1;
+        else if (v >= BF_INST_COUNT) v = 0;
+        dst[write_head] = (uint8_t)v;
+
+        read_head = (read_head + (size_t)read_dir) & TAPE_MASK;
+        write_head = (write_head + (size_t)write_dir) & TAPE_MASK;
+        ins_head += ins_dir;
+    }
+}
+
+// BF8: Self-reflecting constructor (`s` swaps read/write heads AND toggles reading from child tape)
+static void evaluate_bf8(const Program *restrict source, Program *restrict result)
+{
+    const uint8_t *restrict src = source->tape;
+    uint8_t *restrict dst = result->tape;
+
+    memset(dst, 0, MAX_TAPE_SIZE);
+    result->ex_number = source->ex_number + 1;
+
+    size_t read_head = 0;
+    size_t write_head = 0;
+    size_t ins_head = 0;
+    size_t ins_count = 0;
+    bool read_from_result = false;
+    const uint8_t *read_tape = src;
+
+    uint8_t jump_cache[MAX_TAPE_SIZE];
+    bool cache_ready = false;
+
+    while (ins_count < MAX_INST_COUNT && ins_head < MAX_TAPE_SIZE) {
+        BFInst instruction = (BFInst)src[ins_head];
+        switch (instruction) {
+            case O:
+                ins_head++;
+                break;
+            case MRL:
+                read_head = (read_head - 1) & TAPE_MASK;
+                ins_head++;
+                break;
+            case MRR:
+                read_head = (read_head + 1) & TAPE_MASK;
+                ins_head++;
+                break;
+            case MWL:
+                write_head = (write_head - 1) & TAPE_MASK;
+                ins_head++;
+                break;
+            case MWR:
+                write_head = (write_head + 1) & TAPE_MASK;
+                ins_head++;
+                break;
+            case MIL:
+                if (read_tape[read_head] != 0) {
+                    if (ins_head == 0) return;
+                    ins_head = find_matching_mir(src, ins_head, jump_cache, &cache_ready);
+                } else {
+                    ins_head++;
+                }
+                break;
+            case MIR:
+                if (read_tape[read_head] == 0) {
+                    uint8_t target = find_matching_mil(src, ins_head, jump_cache, &cache_ready);
+                    if (target >= MAX_TAPE_SIZE) return;
+                    ins_head = target;
+                } else {
+                    ins_head++;
+                }
+                break;
+            case S: {
+                size_t tmp = read_head;
+                read_head = write_head;
+                write_head = tmp;
+                read_from_result = !read_from_result;
+                read_tape = read_from_result ? dst : src;
+                ins_head++;
+                break;
+            }
+            case WP: {
+                uint8_t v = read_tape[read_head] + 1;
+                dst[write_head] = (v == BF_INST_COUNT) ? 0 : v;
+                ins_head++;
+                break;
+            }
+            case WE:
+                dst[write_head] = read_tape[read_head];
+                ins_head++;
+                break;
+            case WM: {
+                uint8_t v = read_tape[read_head];
+                dst[write_head] = (v == 0) ? (BF_INST_COUNT - 1) : (v - 1);
+                ins_head++;
+                break;
+            }
+            case BF_INST_COUNT:
+            default:
+                nob_log(NOB_ERROR, "Impossible instruction %u at %zu", (unsigned)instruction, ins_head);
+                exit(1);
+        }
+        ins_count++;
+    }
+}
+
+// BF9: Bracketless computed-jump constructor (`r` skips next if zero, `l` jumps to read_head if non-zero)
+static void evaluate_bf9(const Program *restrict source, Program *restrict result)
+{
+    const uint8_t *restrict src = source->tape;
+    uint8_t *restrict dst = result->tape;
+
+    memset(dst, 0, MAX_TAPE_SIZE);
+    result->ex_number = source->ex_number + 1;
+
+    size_t read_head = 0;
+    size_t write_head = 0;
+    size_t ins_head = 0;
+    size_t ins_count = 0;
+
+    while (ins_count < MAX_INST_COUNT && ins_head < MAX_TAPE_SIZE) {
+        BFInst instruction = (BFInst)src[ins_head];
+        switch (instruction) {
+            case O:
+                ins_head++;
+                break;
+            case MRL:
+                read_head = (read_head - 1) & TAPE_MASK;
+                ins_head++;
+                break;
+            case MRR:
+                read_head = (read_head + 1) & TAPE_MASK;
+                ins_head++;
+                break;
+            case MWL:
+                write_head = (write_head - 1) & TAPE_MASK;
+                ins_head++;
+                break;
+            case MWR:
+                write_head = (write_head + 1) & TAPE_MASK;
+                ins_head++;
+                break;
+            case MIL:
+                if (src[read_head] != 0) {
+                    if (read_head == ins_head) return; // exact self-loop no-op
+                    ins_head = read_head;
+                } else {
+                    ins_head++;
+                }
+                break;
+            case MIR:
+                ins_head += (src[read_head] == 0) ? 2 : 1;
+                break;
+            case S: {
+                size_t tmp = read_head;
+                read_head = write_head;
+                write_head = tmp;
+                ins_head++;
+                break;
+            }
+            case WP: {
+                uint8_t v = src[read_head] + 1;
+                dst[write_head] = (v == BF_INST_COUNT) ? 0 : v;
+                ins_head++;
+                break;
+            }
+            case WE:
+                dst[write_head] = src[read_head];
+                ins_head++;
+                break;
+            case WM: {
+                uint8_t v = src[read_head];
+                dst[write_head] = (v == 0) ? (BF_INST_COUNT - 1) : (v - 1);
+                ins_head++;
+                break;
+            }
+            case BF_INST_COUNT:
+            default:
+                nob_log(NOB_ERROR, "Impossible instruction %u at %zu", (unsigned)instruction, ins_head);
+                exit(1);
+        }
+        ins_count++;
+    }
+}
+
+static EvalFn select_evaluator(BFL bfl, bool clean_vm)
+{
+    switch (bfl) {
+        case BFL6: return clean_vm ? evaluate_bf6_clean : evaluate_bf6_classic;
+        case BFL7: return evaluate_bf7;
+        case BFL8: return evaluate_bf8;
+        case BFL9: return evaluate_bf9;
+        case BFL1:
+        case BFL2:
+        case BFL3:
+        case BFL4:
+        case BFL5:
+        case BFL_COUNT:
+        default:
+            nob_log(NOB_ERROR, "Unsupported VM variant %d", (int)bfl);
+            exit(1);
     }
 }
 
@@ -641,21 +927,18 @@ static bool write_programs_to_file(
     return true;
 }
 
-// Stream-replays from init_p directly to disk in O(1) RAM for long Brent-detected traces
 static bool write_trace_streamed(
     const char *out_dir,
     const Program *init_p,
     size_t ex_number,
     size_t cycle_number,
     BFL bf,
-    bool clean_vm)
+    EvalFn eval)
 {
     char file_path[512];
     FILE *file = open_unique_trace_file(out_dir, ex_number, cycle_number, bf, file_path);
     if (!file) return false;
 
-    // Classic mode writes ex_number + 2 states when cycling (0..ex_number+1),
-    // or MAX_EX_NUMBER + 1 states when hitting the cap without a cycle.
     size_t total_steps = (cycle_number > 0) ? (ex_number + 1) : ex_number;
 
     Program cur = *init_p;
@@ -667,7 +950,7 @@ static bool write_trace_streamed(
     }
 
     for (size_t step = 0; step < total_steps; ++step) {
-        evaluate_bf6(&cur, &next, clean_vm);
+        eval(&cur, &next);
         if (!write_tape_line(file, next.tape)) {
             nob_log(NOB_ERROR, "Failed writing to %s", file_path);
             fclose(file);
@@ -739,25 +1022,16 @@ static void programs_reserve_one(Programs *programs)
     programs->capacity = new_cap;
 }
 
-/*
- * Brent's cycle-finding fallback starting from already-verified distinct y[0..start_idx].
- *
- * Sequence y is defined as:
- *   - Classic mode (!clean_vm): y[0] = f(init_p), max_steps = MAX_EX_NUMBER - 1
- *       Cycle found iff mu + lam <= max_steps -> ex_number = mu + lam
- *   - Clean VM mode (clean_vm): y[0] = init_p,    max_steps = MAX_EX_NUMBER
- *       Cycle found iff mu + lam <= max_steps -> ex_number = mu + lam - 1
- */
 static size_t run_brent_fallback(
     const Program *y0,
     const Program *y_start,
     size_t start_idx,
-    bool clean_vm,
+    bool clean_cycle,
+    EvalFn eval,
     size_t *out_ex_number)
 {
-    size_t max_steps = clean_vm ? MAX_EX_NUMBER : (MAX_EX_NUMBER - 1);
+    size_t max_steps = clean_cycle ? MAX_EX_NUMBER : (MAX_EX_NUMBER - 1);
 
-    // Phase 1: find exact cycle period lambda in O(1) RAM
     Program tortoise = *y_start;
     Program hare = *y_start;
     Program tmp;
@@ -770,15 +1044,14 @@ static size_t run_brent_fallback(
     }
 
     for (;;) {
-        evaluate_bf6(&hare, &tmp, clean_vm);
+        eval(&hare, &tmp);
         hare = tmp;
 
         if (tape_eq(tortoise.tape, hare.tape)) {
-            break; // Found exact period lam
+            break;
         }
 
         if (tortoise_idx >= max_steps && lam >= max_steps) {
-            // Tortoise is on-cycle (or past cap) and period > max_steps
             *out_ex_number = MAX_EX_NUMBER;
             return 0;
         }
@@ -797,11 +1070,10 @@ static size_t run_brent_fallback(
         return 0;
     }
 
-    // Phase 2: find exact transient length mu from y0
     Program p1 = *y0;
     Program p2 = *y0;
     for (size_t i = 0; i < lam; ++i) {
-        evaluate_bf6(&p2, &tmp, clean_vm);
+        eval(&p2, &tmp);
         p2 = tmp;
     }
 
@@ -812,14 +1084,14 @@ static size_t run_brent_fallback(
             *out_ex_number = MAX_EX_NUMBER;
             return 0;
         }
-        evaluate_bf6(&p1, &tmp, clean_vm);
+        eval(&p1, &tmp);
         p1 = tmp;
-        evaluate_bf6(&p2, &tmp, clean_vm);
+        eval(&p2, &tmp);
         p2 = tmp;
         mu++;
     }
 
-    *out_ex_number = clean_vm ? (mu + lam - 1) : (mu + lam);
+    *out_ex_number = clean_cycle ? (mu + lam - 1) : (mu + lam);
     return lam;
 }
 
@@ -833,7 +1105,8 @@ static RunResult run_program_until_cycle(
     Programs *programs,
     TapeSet *seen,
     const Program *init_p,
-    bool clean_vm)
+    bool clean_cycle,
+    EvalFn eval)
 {
     RunResult res = {0};
 
@@ -843,7 +1116,7 @@ static RunResult run_program_until_cycle(
     programs->count = 1;
 
     tape_set_reset(seen);
-    if (clean_vm) {
+    if (clean_cycle) {
         (void)tape_set_insert(seen, programs, 0);
     }
 
@@ -854,7 +1127,7 @@ static RunResult run_program_until_cycle(
         programs_reserve_one(programs);
         size_t src_idx = programs->count - 1;
         size_t dst_idx = programs->count;
-        evaluate_bf6(&programs->items[src_idx], &programs->items[dst_idx], clean_vm);
+        eval(&programs->items[src_idx], &programs->items[dst_idx]);
         programs->count++;
 
         size_t cycle_number = tape_set_insert(seen, programs, dst_idx);
@@ -874,29 +1147,27 @@ static RunResult run_program_until_cycle(
         return res;
     }
 
-    // Switch to O(1)-memory Brent cycle detection for rare long-running programs
     Program y0;
     Program y_start;
     size_t start_idx;
-    if (clean_vm) {
+    if (clean_cycle) {
         y0 = programs->items[0];
         y_start = programs->items[programs->count - 1];
-        start_idx = ex_number; // y[ex_number] == x[ex_number]
+        start_idx = ex_number;
     } else {
         if (programs->count < 2) {
-            // Only possible if BRENT_THRESHOLD == 0
-            evaluate_bf6(&programs->items[0], &y0, clean_vm);
+            eval(&programs->items[0], &y0);
             y_start = y0;
             start_idx = 0;
         } else {
             y0 = programs->items[1];
             y_start = programs->items[programs->count - 1];
-            start_idx = ex_number - 1; // y[ex_number - 1] == x[ex_number]
+            start_idx = ex_number - 1;
         }
     }
 
     res.used_brent = true;
-    res.cycle_number = run_brent_fallback(&y0, &y_start, start_idx, clean_vm, &res.ex_number);
+    res.cycle_number = run_brent_fallback(&y0, &y_start, start_idx, clean_cycle, eval, &res.ex_number);
     return res;
 }
 
@@ -913,7 +1184,8 @@ typedef struct {
     size_t cutoff_sequence_length;
     BFL bfl;
     const char *out_dir;
-    bool clean_vm;
+    bool clean_cycle;
+    EvalFn eval;
 
     _Atomic size_t next_chunk;
     _Atomic size_t completed;
@@ -948,7 +1220,7 @@ static void record_if_best(
     if (new_hc || new_he) {
         if (res.used_brent) {
             write_trace_streamed(shared->out_dir, init_p, res.ex_number, res.cycle_number,
-                                 shared->bfl, shared->clean_vm);
+                                 shared->bfl, shared->eval);
         } else {
             write_programs_to_file(shared->out_dir, programs, res.ex_number, res.cycle_number,
                                    shared->bfl);
@@ -989,14 +1261,14 @@ static void *search_worker(void *arg)
         if (end > shared->total_search) end = shared->total_search;
         size_t chunk_len = end - start;
 
-        // Deterministic per-chunk seeding: exact same tested programs for any -j
         rng_seed(&rng, shared->base_seed ^ ((uint64_t)chunk_id * 0x9e3779b97f4a7c15ULL));
 
         for (size_t i = 0; i < chunk_len; ++i) {
             Program init_p;
             generate_random_program(&rng, &init_p, shared->prog_len);
 
-            RunResult res = run_program_until_cycle(&programs, &seen, &init_p, shared->clean_vm);
+            RunResult res = run_program_until_cycle(&programs, &seen, &init_p,
+                                                    shared->clean_cycle, shared->eval);
 
             hist_add(&ctx->pcls, res.cycle_number, shared->cutoff_cycle_length, &init_p);
             hist_add(&ctx->psls, res.ex_number, shared->cutoff_sequence_length, &init_p);
@@ -1035,17 +1307,32 @@ static void print_usage(const char *prog)
 {
     printf("Usage: %s [options]\n\n", prog);
     printf("Options:\n");
+    printf("  --vm <name>     VM variant: bf6 (default), bf7, bf8, bf9\n");
+    printf("                    bf6: classic dual-tape Brainfuck constructor\n");
+    printf("                    bf7: inertial streaming heads + conditional l/r bounce\n");
+    printf("                    bf8: self-reflecting constructor (`s` toggles child-tape reads)\n");
+    printf("                    bf9: bracketless computed jumps (`r` skip-if-zero, `l` jump-to-read)\n");
     printf("  -e <N>          Number of random programs to test (default: %d)\n", DO_SEARCH);
     printf("  -hc <N>         Initial record threshold for cycle length (default: 66)\n");
     printf("  -he <N>         Initial record threshold for sequence length (default: 200)\n");
     printf("  -s <N>          Start index (preserved for compatibility, default: 0)\n");
     printf("  -f <file>       Evaluate programs listed in <file> instead of random search\n");
     printf("  -j <N>          Number of worker threads (default: all online CPU cores)\n");
-    printf("  -o <dir>        Output directory for bf6_programs/ & bf6_init_programs/ (default: .)\n");
+    printf("  -o <dir>        Output directory for <vm>_programs/ & <vm>_init_programs/ (default: .)\n");
     printf("  --seed <u64>    Deterministic RNG seed (default: current time)\n");
     printf("  --len <1..64>   Active random program length in instructions (default: %d)\n", DEFAULT_PROG_LEN);
-    printf("  --clean-vm      Use cleaned VM semantics (hash init_p at step 0, allow MIR jump at 0)\n");
+    printf("  --clean-vm      For bf6: hash init_p at step 0 and allow MIR jump from pos 0\n");
     printf("  -h, --help      Show this help message\n");
+}
+
+static bool parse_vm_name(const char *name, BFL *out)
+{
+    if (strcmp(name, "bf6") == 0) { *out = BFL6; return true; }
+    if (strcmp(name, "bf7") == 0) { *out = BFL7; return true; }
+    if (strcmp(name, "bf8") == 0) { *out = BFL8; return true; }
+    if (strcmp(name, "bf9") == 0) { *out = BFL9; return true; }
+    nob_log(NOB_ERROR, "Unknown VM '%s' (expected bf6, bf7, bf8, or bf9)", name);
+    return false;
 }
 
 static bool parse_u64(const char *flag, const char *arg, uint64_t *value)
@@ -1141,6 +1428,10 @@ int main(int argc, char **argv)
         if (strcmp(flag, "-h") == 0 || strcmp(flag, "--help") == 0) {
             print_usage(program_name);
             return 0;
+        } else if (strcmp(flag, "--vm") == 0) {
+            const char *vm_name = NULL;
+            if (!flag_str(&argc, &argv, &vm_name)) return 1;
+            if (!parse_vm_name(vm_name, &bfl)) return 1;
         } else if (strcmp(flag, "-e") == 0) {
             if (!flag_size(&argc, &argv, &do_search)) return 1;
         } else if (strcmp(flag, "-hc") == 0) {
@@ -1177,6 +1468,9 @@ int main(int argc, char **argv)
     }
     (void)start_idx;
 
+    EvalFn eval = select_evaluator(bfl, clean_vm);
+    bool clean_cycle = (bfl != BFL6) || clean_vm;
+
     Histogram psls = {0};
     Histogram pcls = {0};
     if (!hist_init(&psls, 256, PSL) || !hist_init(&pcls, 256, PCL)) {
@@ -1188,7 +1482,8 @@ int main(int argc, char **argv)
     int exit_code = 0;
 
     if (file_name != NULL) {
-        nob_log(NOB_INFO, "Evaluating programs from file %s", file_name);
+        nob_log(NOB_INFO, "Evaluating programs from file %s (vm=%s%s)",
+                file_name, bfl_names[bfl], (bfl == BFL6 && clean_vm) ? ", clean-vm" : "");
 
         FILE *file = fopen(file_name, "r");
         if (file == NULL) {
@@ -1224,7 +1519,7 @@ int main(int argc, char **argv)
             format_tape(init_p.tape, pretty);
             nob_log(NOB_INFO, "P:  %s", pretty);
 
-            RunResult res = run_program_until_cycle(&programs, &seen, &init_p, clean_vm);
+            RunResult res = run_program_until_cycle(&programs, &seen, &init_p, clean_cycle, eval);
 
             hist_add(&pcls, res.cycle_number, cutoff_cycle_length, &init_p);
             hist_add(&psls, res.ex_number, cutoff_sequence_length, &init_p);
@@ -1233,7 +1528,7 @@ int main(int argc, char **argv)
             bool hit_he = res.ex_number >= highest_execution_number;
             if (hit_hc || hit_he) {
                 if (res.used_brent) {
-                    write_trace_streamed(out_dir, &init_p, res.ex_number, res.cycle_number, bfl, clean_vm);
+                    write_trace_streamed(out_dir, &init_p, res.ex_number, res.cycle_number, bfl, eval);
                 } else {
                     write_programs_to_file(out_dir, &programs, res.ex_number, res.cycle_number, bfl);
                 }
@@ -1257,9 +1552,9 @@ int main(int argc, char **argv)
         size_t total_chunks = (do_search + WORK_CHUNK_SIZE - 1) / WORK_CHUNK_SIZE;
         if (num_threads > total_chunks) num_threads = total_chunks;
 
-        nob_log(NOB_INFO, "Starting Experiment: %zu programs, %zu thread(s), seed=%llu, len=%zu%s",
-                do_search, num_threads, (unsigned long long)seed, prog_len,
-                clean_vm ? ", clean-vm" : "");
+        nob_log(NOB_INFO, "Starting Experiment: vm=%s, %zu programs, %zu thread(s), seed=%llu, len=%zu%s",
+                bfl_names[bfl], do_search, num_threads, (unsigned long long)seed, prog_len,
+                (bfl == BFL6 && clean_vm) ? ", clean-vm" : "");
 
         SearchShared shared = {
             .total_search = do_search,
@@ -1270,7 +1565,8 @@ int main(int argc, char **argv)
             .cutoff_sequence_length = cutoff_sequence_length,
             .bfl = bfl,
             .out_dir = out_dir,
-            .clean_vm = clean_vm,
+            .clean_cycle = clean_cycle,
+            .eval = eval,
         };
         atomic_init(&shared.next_chunk, 0);
         atomic_init(&shared.completed, 0);
