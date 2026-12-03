@@ -6,17 +6,14 @@
 #define BUILD_FOLDER "build/"
 #define SRC_FOLDER "./"
 
-// TODO: redefine for your platform
 #define builder_cc(cmd) \
     cmd_append(cmd, "cc")
 #define builder_flags(cmd) \
-    cmd_append(cmd, "-Wall", "-Wextra", "-Wswitch-enum", "-ggdb", "-I.")
+    cmd_append(cmd, "-Wall", "-Wextra", "-Wswitch-enum", "-O3", "-ggdb", "-I.")
 #define builder_output(cmd, output_path) \
     cmd_append(cmd, "-o", output_path)
 #define builder_inputs(cmd, ...) \
     cmd_append(cmd, __VA_ARGS__)
-#define builder_libs(cmd) \
-    cmd_append(cmd, "-lm")
 
 int main(int argc, char **argv)
 {
@@ -24,6 +21,7 @@ int main(int argc, char **argv)
 
     Cmd cmd = {0};
     const char *program_name = shift(argv, argc);
+    (void)program_name;
 
     if (!mkdir_if_not_exists(BUILD_FOLDER)) return 1;
 
@@ -44,5 +42,6 @@ int main(int argc, char **argv)
             return 1;
         }
     }
+
     return 0;
 }
