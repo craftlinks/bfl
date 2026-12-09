@@ -1,4 +1,7 @@
 *.png
+!docs/img/*.png
+nob.old
+literature/
 # Prerequisites
 *.d
 

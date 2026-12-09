@@ -258,11 +258,149 @@ static inline size_t bf10_run_pair(uint8_t tape[BF10_PAIR_SIZE], size_t max_step
 typedef enum {
     SOUP_VM_BF10 = 0,
     SOUP_VM_BF7,
+    SOUP_VM_ABLATE,
 } SoupVmKind;
+
+enum {
+    BF7_FEAT_AUTOWRITE = 1u << 0,
+    BF7_FEAT_INERTIAL  = 1u << 1,
+    BF7_FEAT_BOUNCE    = 1u << 2,
+};
 
 static inline const char *soup_vm_name(SoupVmKind vm)
 {
-    return (vm == SOUP_VM_BF7) ? "bf7" : "bf10";
+    if (vm == SOUP_VM_BF7) return "bf7";
+    if (vm == SOUP_VM_ABLATE) return "ablate";
+    return "bf10";
+}
+
+static inline size_t bf7_ablate_soup_eval(
+    uint8_t tape[BF10_PAIR_SIZE],
+    size_t max_steps,
+    size_t wstart,
+    uint32_t feat_mask)
+{
+    const bool feat_autowrite = (feat_mask & BF7_FEAT_AUTOWRITE) != 0;
+    const bool feat_inertial  = (feat_mask & BF7_FEAT_INERTIAL) != 0;
+    const bool feat_bounce    = (feat_mask & BF7_FEAT_BOUNCE) != 0;
+
+    size_t read_head = 0;
+    size_t write_head = wstart & BF10_PAIR_MASK;
+    int ins_head = 0;
+    int read_dir = 1;
+    int write_dir = 1;
+    int ins_dir = 1;
+    int write_delta = 0;
+    size_t steps = 0;
+
+    while (steps < max_steps && ins_head >= 0 && ins_head < BF10_PAIR_SIZE) {
+        BF10Inst op = (BF10Inst)tape[ins_head];
+        bool jumped = false;
+        switch (op) {
+            case BF10_O:
+                break;
+            case BF10_MRL:
+                if (feat_inertial) read_dir = -1;
+                else read_head = (read_head - 1) & BF10_PAIR_MASK;
+                break;
+            case BF10_MRR:
+                if (feat_inertial) read_dir = 1;
+                else read_head = (read_head + 1) & BF10_PAIR_MASK;
+                break;
+            case BF10_MWL:
+                if (feat_inertial) write_dir = -1;
+                else write_head = (write_head - 1) & BF10_PAIR_MASK;
+                break;
+            case BF10_MWR:
+                if (feat_inertial) write_dir = 1;
+                else write_head = (write_head + 1) & BF10_PAIR_MASK;
+                break;
+            case BF10_MIL:
+                if (feat_bounce) {
+                    if (tape[read_head] != 0) ins_dir = -1;
+                } else if (tape[read_head] != 0) {
+                    int depth = 1;
+                    int pos = ins_head;
+                    while (depth > 0) {
+                        pos--;
+                        if (pos < 0) return steps + 1;
+                        uint8_t c = tape[pos];
+                        if (c == BF10_MIL) depth++;
+                        else if (c == BF10_MIR) depth--;
+                    }
+                    ins_head = pos + 1;
+                    jumped = true;
+                }
+                break;
+            case BF10_MIR:
+                if (feat_bounce) {
+                    if (tape[read_head] != 0) ins_dir = 1;
+                } else if (tape[read_head] == 0) {
+                    int depth = 1;
+                    int pos = ins_head;
+                    while (depth > 0) {
+                        pos++;
+                        if (pos >= BF10_PAIR_SIZE) return steps + 1;
+                        uint8_t c = tape[pos];
+                        if (c == BF10_MIR) depth++;
+                        else if (c == BF10_MIL) depth--;
+                    }
+                    ins_head = pos + 1;
+                    jumped = true;
+                }
+                break;
+            case BF10_S: {
+                size_t tmp = read_head;
+                read_head = write_head;
+                write_head = tmp;
+                break;
+            }
+            case BF10_WP:
+                if (feat_autowrite) {
+                    write_delta = 1;
+                } else {
+                    uint8_t v = tape[read_head] + 1;
+                    tape[write_head] = (v == BF10_INST_COUNT) ? 0 : v;
+                }
+                break;
+            case BF10_WE:
+                if (feat_autowrite) {
+                    write_delta = 0;
+                } else {
+                    tape[write_head] = tape[read_head];
+                }
+                break;
+            case BF10_WM:
+                if (feat_autowrite) {
+                    write_delta = -1;
+                } else {
+                    uint8_t v = tape[read_head];
+                    tape[write_head] = (v == 0) ? (BF10_INST_COUNT - 1) : (v - 1);
+                }
+                break;
+            case BF10_INST_COUNT:
+            default:
+                return steps + 1;
+        }
+
+        if (feat_autowrite) {
+            int v = (int)tape[read_head] + write_delta;
+            if (v < 0) v = BF10_INST_COUNT - 1;
+            else if (v >= BF10_INST_COUNT) v = 0;
+            tape[write_head] = (uint8_t)v;
+        }
+        if (feat_inertial) {
+            read_head = (read_head + (size_t)read_dir) & BF10_PAIR_MASK;
+            write_head = (write_head + (size_t)write_dir) & BF10_PAIR_MASK;
+        }
+        if (feat_bounce) {
+            ins_head += ins_dir;
+        } else if (!jumped) {
+            ins_head++;
+        }
+        steps++;
+    }
+    return steps;
 }
 
 static inline size_t bf7_soup_eval(uint8_t tape[BF10_PAIR_SIZE], size_t max_steps, size_t wstart)
@@ -332,8 +470,9 @@ static inline size_t bf7_soup_eval(uint8_t tape[BF10_PAIR_SIZE], size_t max_step
     return steps;
 }
 
-static inline size_t bf_soup_run_pair(
+static inline size_t bf_soup_run_pair_ex(
     SoupVmKind vm,
+    uint32_t ablate_mask,
     uint8_t tape[BF10_PAIR_SIZE],
     size_t max_steps,
     size_t wstart)
@@ -341,7 +480,19 @@ static inline size_t bf_soup_run_pair(
     if (vm == SOUP_VM_BF7) {
         return bf7_soup_eval(tape, max_steps, wstart);
     }
+    if (vm == SOUP_VM_ABLATE) {
+        return bf7_ablate_soup_eval(tape, max_steps, wstart, ablate_mask);
+    }
     return bf10_run_pair(tape, max_steps, wstart);
+}
+
+static inline size_t bf_soup_run_pair(
+    SoupVmKind vm,
+    uint8_t tape[BF10_PAIR_SIZE],
+    size_t max_steps,
+    size_t wstart)
+{
+    return bf_soup_run_pair_ex(vm, 0, tape, max_steps, wstart);
 }
 
 #endif // BF10_VM_H_

@@ -814,6 +814,154 @@ static void evaluate_bf9(const Program *restrict source, Program *restrict resul
     }
 }
 
+// Configurable 3-bit ablation cube between bf6 (mask=0) and bf7 (mask=7)
+// bit 0: auto-write every tick; bit 1: inertial head stepping; bit 2: conditional l/r bounce
+static inline void evaluate_ablate_impl(
+    const Program *restrict source,
+    Program *restrict result,
+    uint32_t feat_mask)
+{
+    const bool feat_autowrite = (feat_mask & 1u) != 0;
+    const bool feat_inertial  = (feat_mask & 2u) != 0;
+    const bool feat_bounce    = (feat_mask & 4u) != 0;
+
+    const uint8_t *restrict src = source->tape;
+    uint8_t *restrict dst = result->tape;
+
+    memset(dst, 0, MAX_TAPE_SIZE);
+    result->ex_number = source->ex_number + 1;
+
+    size_t read_head = 0;
+    size_t write_head = 0;
+    int ins_head = 0;
+    int read_dir = 1;
+    int write_dir = 1;
+    int ins_dir = 1;
+    int write_delta = 0;
+
+    uint8_t jump_cache[MAX_TAPE_SIZE];
+    bool cache_ready = false;
+
+    const size_t step_cap = feat_bounce ? BF7_MAX_INST_COUNT : MAX_INST_COUNT;
+
+    for (size_t ins_count = 0; ins_count < step_cap; ++ins_count) {
+        if (ins_head < 0 || ins_head >= MAX_TAPE_SIZE) break;
+
+        BFInst instruction = (BFInst)src[ins_head];
+        bool jumped = false;
+        switch (instruction) {
+            case O:
+                break;
+            case MRL:
+                if (feat_inertial) read_dir = -1;
+                else read_head = (read_head - 1) & TAPE_MASK;
+                break;
+            case MRR:
+                if (feat_inertial) read_dir = 1;
+                else read_head = (read_head + 1) & TAPE_MASK;
+                break;
+            case MWL:
+                if (feat_inertial) write_dir = -1;
+                else write_head = (write_head - 1) & TAPE_MASK;
+                break;
+            case MWR:
+                if (feat_inertial) write_dir = 1;
+                else write_head = (write_head + 1) & TAPE_MASK;
+                break;
+            case MIL:
+                if (feat_bounce) {
+                    if (src[read_head] != 0) ins_dir = -1;
+                } else if (src[read_head] != 0) {
+                    if (ins_head == 0) return;
+                    ins_head = (int)find_matching_mir(src, (size_t)ins_head, jump_cache, &cache_ready);
+                    jumped = true;
+                }
+                break;
+            case MIR:
+                if (feat_bounce) {
+                    if (src[read_head] != 0) ins_dir = 1;
+                } else if (src[read_head] == 0) {
+                    uint8_t target = find_matching_mil(src, (size_t)ins_head, jump_cache, &cache_ready);
+                    if (target >= MAX_TAPE_SIZE) return;
+                    ins_head = (int)target;
+                    jumped = true;
+                }
+                break;
+            case S: {
+                size_t tmp = read_head;
+                read_head = write_head;
+                write_head = tmp;
+                break;
+            }
+            case WP:
+                if (feat_autowrite) {
+                    write_delta = 1;
+                } else {
+                    uint8_t v = src[read_head] + 1;
+                    dst[write_head] = (v == BF_INST_COUNT) ? 0 : v;
+                }
+                break;
+            case WE:
+                if (feat_autowrite) {
+                    write_delta = 0;
+                } else {
+                    dst[write_head] = src[read_head];
+                }
+                break;
+            case WM:
+                if (feat_autowrite) {
+                    write_delta = -1;
+                } else {
+                    uint8_t v = src[read_head];
+                    dst[write_head] = (v == 0) ? (BF_INST_COUNT - 1) : (v - 1);
+                }
+                break;
+            case BF_INST_COUNT:
+            default:
+                nob_log(NOB_ERROR, "Impossible instruction %u at %d", (unsigned)instruction, ins_head);
+                exit(1);
+        }
+
+        if (feat_autowrite) {
+            int v = (int)src[read_head] + write_delta;
+            if (v < 0) v = BF_INST_COUNT - 1;
+            else if (v >= BF_INST_COUNT) v = 0;
+            dst[write_head] = (uint8_t)v;
+        }
+        if (feat_inertial) {
+            read_head = (read_head + (size_t)read_dir) & TAPE_MASK;
+            write_head = (write_head + (size_t)write_dir) & TAPE_MASK;
+        }
+        if (feat_bounce) {
+            ins_head += ins_dir;
+        } else if (!jumped) {
+            ins_head++;
+        }
+    }
+}
+
+#define DEFINE_ABLATE_FN(M) \
+    static void evaluate_ablate_##M(const Program *restrict source, Program *restrict result) \
+    { evaluate_ablate_impl(source, result, M##u); }
+
+DEFINE_ABLATE_FN(0)
+DEFINE_ABLATE_FN(1)
+DEFINE_ABLATE_FN(2)
+DEFINE_ABLATE_FN(3)
+DEFINE_ABLATE_FN(4)
+DEFINE_ABLATE_FN(5)
+DEFINE_ABLATE_FN(6)
+DEFINE_ABLATE_FN(7)
+
+static EvalFn select_ablate_evaluator(uint32_t mask)
+{
+    static const EvalFn table[8] = {
+        evaluate_ablate_0, evaluate_ablate_1, evaluate_ablate_2, evaluate_ablate_3,
+        evaluate_ablate_4, evaluate_ablate_5, evaluate_ablate_6, evaluate_ablate_7,
+    };
+    return table[mask & 7u];
+}
+
 static EvalFn select_evaluator(BFL bfl, bool clean_vm)
 {
     switch (bfl) {
@@ -1439,6 +1587,7 @@ typedef struct {
     const char *out_dir;
     bool clean_cycle;
     bool hunt_complex;
+    bool no_dump;
     EvalFn eval;
 
     _Atomic size_t next_chunk;
@@ -1478,38 +1627,46 @@ static void record_if_best(
     bool new_cx = (cx != NULL) && (cx->score > atomic_load_explicit(&shared->highest_complexity, memory_order_relaxed));
 
     if (new_hc || new_he) {
-        if (res.used_brent) {
-            write_trace_streamed(shared->out_dir, init_p, res.ex_number, res.cycle_number,
-                                 shared->bfl, shared->eval);
-        } else {
-            write_programs_to_file(shared->out_dir, programs, res.ex_number, res.cycle_number,
-                                   shared->bfl);
+        if (!shared->no_dump) {
+            if (res.used_brent) {
+                write_trace_streamed(shared->out_dir, init_p, res.ex_number, res.cycle_number,
+                                     shared->bfl, shared->eval);
+            } else {
+                write_programs_to_file(shared->out_dir, programs, res.ex_number, res.cycle_number,
+                                       shared->bfl);
+            }
         }
 
         if (new_hc) {
             atomic_store_explicit(&shared->highest_cycle, res.cycle_number, memory_order_relaxed);
-            nob_log(NOB_INFO, "Cycle detected with size: %zu, after %zu program executions",
-                    res.cycle_number, res.ex_number + 1);
+            if (!shared->no_dump) {
+                nob_log(NOB_INFO, "Cycle detected with size: %zu, after %zu program executions",
+                        res.cycle_number, res.ex_number + 1);
+            }
         }
         if (new_he) {
             atomic_store_explicit(&shared->highest_exec, res.ex_number, memory_order_relaxed);
-            nob_log(NOB_INFO, "%zu unique program executions, cycle_size: %zu",
-                    res.ex_number, res.cycle_number);
+            if (!shared->no_dump) {
+                nob_log(NOB_INFO, "%zu unique program executions, cycle_size: %zu",
+                        res.ex_number, res.cycle_number);
+            }
         }
     }
 
     if (new_cx) {
         atomic_store_explicit(&shared->highest_complexity, cx->score, memory_order_relaxed);
-        write_complex_trace(shared->out_dir, programs, init_p, cx->score,
-                            res.ex_number, res.cycle_number, res.used_brent,
-                            shared->bfl, shared->eval);
-        char dna[MAX_TAPE_SIZE + 1];
-        format_tape(init_p->tape, dna);
-        nob_log(NOB_INFO,
-                "Class-4 record! score=%zu active_cols=%zu/64 lz_delta=%.2f/row H_delta=%.2f cycle=%zu seq=%zu DNA=%s",
-                cx->score, cx->active_cols,
-                (cx->window_rows > 0) ? ((double)cx->lz_delta_tokens / (double)cx->window_rows) : 0.0,
-                cx->shannon_delta, res.cycle_number, res.ex_number, dna);
+        if (!shared->no_dump) {
+            write_complex_trace(shared->out_dir, programs, init_p, cx->score,
+                                res.ex_number, res.cycle_number, res.used_brent,
+                                shared->bfl, shared->eval);
+            char dna[MAX_TAPE_SIZE + 1];
+            format_tape(init_p->tape, dna);
+            nob_log(NOB_INFO,
+                    "Class-4 record! score=%zu active_cols=%zu/64 lz_delta=%.2f/row H_delta=%.2f cycle=%zu seq=%zu DNA=%s",
+                    cx->score, cx->active_cols,
+                    (cx->window_rows > 0) ? ((double)cx->lz_delta_tokens / (double)cx->window_rows) : 0.0,
+                    cx->shannon_delta, res.cycle_number, res.ex_number, dna);
+        }
     }
 
     pthread_mutex_unlock(&shared->record_mu);
@@ -1626,6 +1783,9 @@ static void print_usage(const char *prog)
     printf("  --clean-vm      For bf6: hash init_p at step 0 and allow MIR jump from pos 0\n");
     printf("  --hunt-complex  Score non-odometer Class-4 complexity via LZ77 delta compression\n");
     printf("  -hx <N>         Initial record threshold for Class-4 complexity score (default: 50)\n");
+    printf("  --ablate <0..7> 3-bit bf6->bf7 ablation mask (1=autowrite, 2=inertial, 4=bounce)\n");
+    printf("  --no-dump       Skip writing histogram & trace files to disk\n");
+    printf("  --summary-csv   Print a single machine-readable CSV summary line at end\n");
     printf("  -h, --help      Show this help message\n");
 }
 
@@ -1728,6 +1888,10 @@ int main(int argc, char **argv)
     const char *file_name = NULL;
     bool clean_vm = false;
     bool hunt_complex = false;
+    bool use_ablate = false;
+    uint32_t ablate_mask = 0;
+    bool no_dump = false;
+    bool summary_csv = false;
 
     while (argc > 0) {
         const char *flag = argv[0];
@@ -1772,6 +1936,22 @@ int main(int argc, char **argv)
             hunt_complex = true;
         } else if (strcmp(flag, "-hx") == 0) {
             if (!flag_size(&argc, &argv, &highest_complexity)) return 1;
+        } else if (strcmp(flag, "--ablate") == 0) {
+            size_t m = 0;
+            if (!flag_size(&argc, &argv, &m)) return 1;
+            if (m > 7) {
+                nob_log(NOB_ERROR, "--ablate must be in 0..7 (got %zu)", m);
+                return 1;
+            }
+            use_ablate = true;
+            ablate_mask = (uint32_t)m;
+        } else if (strcmp(flag, "--no-dump") == 0) {
+            (void)nob_shift(argv, argc);
+            no_dump = true;
+            highest_complexity = 0;
+        } else if (strcmp(flag, "--summary-csv") == 0) {
+            (void)nob_shift(argv, argc);
+            summary_csv = true;
         } else {
             nob_log(NOB_ERROR, "Unknown flag: %s (use --help for usage)", flag);
             return 1;
@@ -1779,8 +1959,8 @@ int main(int argc, char **argv)
     }
     (void)start_idx;
 
-    EvalFn eval = select_evaluator(bfl, clean_vm);
-    bool clean_cycle = (bfl != BFL6) || clean_vm;
+    EvalFn eval = use_ablate ? select_ablate_evaluator(ablate_mask) : select_evaluator(bfl, clean_vm);
+    bool clean_cycle = use_ablate || (bfl != BFL6) || clean_vm;
 
     Histogram psls = {0};
     Histogram pcls = {0};
@@ -1895,6 +2075,7 @@ int main(int argc, char **argv)
             .out_dir = out_dir,
             .clean_cycle = clean_cycle,
             .hunt_complex = hunt_complex,
+            .no_dump = no_dump,
             .eval = eval,
         };
         atomic_init(&shared.next_chunk, 0);
@@ -1956,10 +2137,39 @@ int main(int argc, char **argv)
             hist_free(&workers[i].psls);
         }
 
-        if (hunt_complex) {
+        if (hunt_complex && !summary_csv) {
             nob_log(NOB_INFO, "Class-4 summary: scored %zu candidates, peak complexity score=%zu",
                     atomic_load_explicit(&shared.cx_candidates, memory_order_relaxed),
                     atomic_load_explicit(&shared.highest_complexity, memory_order_relaxed));
+        }
+
+        if (summary_csv) {
+            size_t cycle_gt1 = 0, cycle_ge30 = 0, max_cycle = 0;
+            for (size_t i = 2; i < pcls.capacity; ++i) {
+                if (!pcls.items[i].occupied) continue;
+                cycle_gt1 += pcls.items[i].counter;
+                if (i >= 30) cycle_ge30 += pcls.items[i].counter;
+                if (i > max_cycle) max_cycle = i;
+            }
+            if (max_cycle == 0 && pcls.capacity > 1 && pcls.items[1].occupied) max_cycle = 1;
+
+            size_t seq_ge100 = 0, seq_ge1k = 0, max_seq = 0;
+            for (size_t i = 1; i < psls.capacity; ++i) {
+                if (!psls.items[i].occupied) continue;
+                if (i >= 100) seq_ge100 += psls.items[i].counter;
+                if (i >= 1000) seq_ge1k += psls.items[i].counter;
+                if (i > max_seq) max_seq = i;
+            }
+            size_t cx_cands = atomic_load_explicit(&shared.cx_candidates, memory_order_relaxed);
+            size_t peak_cx = hunt_complex ? atomic_load_explicit(&shared.highest_complexity, memory_order_relaxed) : 0;
+            printf("CSV,%s,%d,%zu,%zu,%llu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu\n",
+                   use_ablate ? "ablate" : bfl_names[bfl],
+                   use_ablate ? (int)ablate_mask : -1,
+                   prog_len, do_search, (unsigned long long)seed,
+                   cycle_gt1, cycle_ge30, max_cycle,
+                   seq_ge100, seq_ge1k, max_seq,
+                   cx_cands, peak_cx);
+            fflush(stdout);
         }
 
         free(workers);
@@ -1967,7 +2177,7 @@ int main(int argc, char **argv)
         pthread_mutex_destroy(&shared.record_mu);
     }
 
-    if (exit_code == 0) {
+    if (exit_code == 0 && !no_dump && !summary_csv) {
         nob_log(NOB_INFO, "Cycle length histogram:");
         hist_print(&pcls);
         nob_log(NOB_INFO, "Program execution sequence length histogram");

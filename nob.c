@@ -64,11 +64,18 @@ int main(int argc, char **argv)
     builder_libs(&cmd);
     if (!cmd_run_sync_and_reset(&cmd)) return 1;
 
-    // 2. Two-tape symbiogenesis soup CLI (bf10)
+    // 2. Two-tape symbiogenesis soup CLI (bf10 / bf7 / ablate, optional Brotli H_high)
     builder_cc(&cmd);
     builder_flags(&cmd);
+    bool have_brotli = append_pkg_config_flags(&cmd, "pkg-config --cflags libbrotlienc 2>/dev/null", &cflags_buf);
+    if (have_brotli) {
+        cmd_append(&cmd, "-DBFL_HAVE_BROTLI=1");
+    }
     builder_inputs(&cmd, SRC_FOLDER"soup.c");
     builder_output(&cmd, BUILD_FOLDER"bfl_soup");
+    if (have_brotli) {
+        append_pkg_config_flags(&cmd, "pkg-config --libs libbrotlienc 2>/dev/null", &libs_buf);
+    }
     builder_libs(&cmd);
     if (!cmd_run_sync_and_reset(&cmd)) return 1;
 
@@ -83,6 +90,22 @@ int main(int argc, char **argv)
     if (!append_pkg_config_flags(&cmd, "pkg-config --libs raylib 2>/dev/null", &libs_buf)) {
         cmd_append(&cmd, "-lraylib");
     }
+    builder_libs(&cmd);
+    if (!cmd_run_sync_and_reset(&cmd)) return 1;
+
+    // 4. BFL-Stream dedicated 1D research lab (wide tapes, damage cones, hill-climbing)
+    builder_cc(&cmd);
+    builder_flags(&cmd);
+    builder_inputs(&cmd, SRC_FOLDER"bfl_stream_lab.c");
+    builder_output(&cmd, BUILD_FOLDER"bfl_stream_lab");
+    builder_libs(&cmd);
+    if (!cmd_run_sync_and_reset(&cmd)) return 1;
+
+    // 5. BFL-Stream frontier experiments (open boundaries, programmable circuits, MAP-Elites)
+    builder_cc(&cmd);
+    builder_flags(&cmd);
+    builder_inputs(&cmd, SRC_FOLDER"bfl_frontier.c");
+    builder_output(&cmd, BUILD_FOLDER"bfl_frontier");
     builder_libs(&cmd);
     if (!cmd_run_sync_and_reset(&cmd)) return 1;
 

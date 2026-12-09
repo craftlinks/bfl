@@ -1,0 +1,1351 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light dark" />
+  <link rel="icon" type="image/svg+xml" href="alabs.svg" />
+  <title>Exploring BFL-Stream — Class-4 Complexity on a 1D Self-Constructing Tape</title>
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem('craftlinks-theme');
+        if (t === 'dark' || t === 'light') {
+          document.documentElement.setAttribute('data-theme', t);
+        } else if (window.matchMedia('(prefers-color-scheme: dark)').matches) {
+          document.documentElement.setAttribute('data-theme', 'dark');
+        }
+      } catch (e) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="style.css" />
+  <style>
+    .cone-trio {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 0.65rem;
+      margin-top: 0.75rem;
+    }
+    .cone-panel {
+      display: flex;
+      flex-direction: column;
+      gap: 0.25rem;
+    }
+    .cone-panel span {
+      font-size: 0.74rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--ink-muted);
+      text-align: center;
+    }
+    .tcell-click { cursor: pointer; transition: transform 0.08s ease; }
+    .tcell-click:hover { transform: scale(1.16); z-index: 3; }
+    .meter-row-4 {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 0.6rem;
+      margin-top: 0.75rem;
+    }
+    .meter-row-4 .m-val { font-size: 1.15rem; }
+    .bit-switches {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.45rem;
+      align-items: center;
+    }
+    .controls .bit-btn {
+      font-family: var(--mono);
+      font-size: 0.88rem;
+      font-weight: 700;
+      padding: 0.36rem 0.72rem;
+      border-radius: 6px;
+      border: 1.5px solid var(--border-strong);
+      background: var(--surface-alt);
+      color: var(--ink-muted);
+      cursor: pointer;
+      transition: all 0.12s ease;
+    }
+    .controls .bit-btn.bit-on {
+      background: #1d5b8c;
+      border-color: #1d5b8c;
+      color: #ffffff;
+    }
+    .controls .bit-btn.bit-on:hover {
+      background: #164870;
+      border-color: #164870;
+    }
+    @media (max-width: 760px) {
+      .cone-trio, .meter-row-4 { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+
+<nav class="site-nav" aria-label="Breadcrumb">
+  <div class="site-nav-inner">
+    <div class="breadcrumbs">
+      <a href="https://www.craftlinks.art/" class="brand">
+        <img src="alabs.svg" alt="" class="brand-mark" width="24" height="24" />
+        <span>CraftLinks</span>
+      </a>
+      <span class="sep">/</span>
+      <span class="crumb-current">Publications</span>
+    </div>
+    <div class="nav-ext">
+      <a href="https://github.com/craftlinks/bfl" target="_blank" rel="noopener">GitHub</a>
+      <button type="button" class="theme-toggle" id="theme-toggle" aria-label="Toggle color theme" title="Toggle light/dark theme">
+        <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="4"></circle>
+          <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+        </svg>
+        <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+        </svg>
+        <span id="theme-label">Theme</span>
+      </button>
+    </div>
+  </div>
+</nav>
+
+<header class="hero">
+  <div class="hero-inner">
+    <span class="kicker">Artificial Life &middot; 1D Dynamical Systems</span>
+    <h1>Exploring BFL-Stream: Modular Class-4 Complexity on a 1D Self-Constructing Tape</h1>
+    <p class="subtitle">
+      What happens when a 1D strip of colored tiles is <em>both</em> a visual pattern and the computer program that
+      must paint its own next generation onto a completely blank page? Starting from a simple ablation of minimal
+      virtual machines, we uncover <strong>BFL-Stream</strong>&mdash;a 1D self-constructing tape that leaps out of
+      extinction into modular Class-4 computation, moving gliders, evolved reusable mirrors, and a working 4-bit
+      glider logic circuit.
+    </p>
+    <div class="meta-bar">
+      <span><strong>Format:</strong> Interactive Research Publication &middot; 5 Live Browser Demos</span>
+      <span><strong>Source &amp; scripts:</strong> <a href="https://github.com/craftlinks/bfl" target="_blank" rel="noopener">craftlinks/bfl</a></span>
+      <span><strong>Inspired by:</strong> Wolfram&rsquo;s 1D Cellular Automata &amp; Ag&uuml;era y Arcas et&nbsp;al. (<a href="https://arxiv.org/abs/2406.19108" target="_blank" rel="noopener">2024</a>)</span>
+    </div>
+  </div>
+</header>
+
+<div class="page-shell">
+  <nav class="toc" aria-label="Table of contents">
+    <p class="toc-title">Contents</p>
+    <ol>
+      <li><a href="#opening">What You&rsquo;re Reading</a></li>
+      <li><a href="#basics">0. Meet the Tape &amp; Wolfram&rsquo;s 4 Classes</a></li>
+      <li><a href="#finding-stream">1. Finding BFL-Stream</a></li>
+      <li><a href="#zoo">2. Field Guide to the Zoo</a></li>
+      <li><a href="#light-cones">3. Chaos or Computation?</a></li>
+      <li><a href="#plateaus">4. Modular Anatomy &amp; Evolution</a></li>
+      <li><a href="#wide-tapes">5. Wide Tapes &amp; Reflection</a></li>
+      <li><a href="#gliders">6. Open Space &amp; Glider Collisions</a></li>
+      <li><a href="#open">7. Novelty, Limits &amp; Code</a></li>
+    </ol>
+  </nav>
+
+  <main>
+
+    <!-- ================================================================ -->
+    <!-- OPENING -->
+    <!-- ================================================================ -->
+    <section id="opening">
+      <h2><span class="sec-num">Introduction</span>What You&rsquo;re Reading: When a 1D Strip Must Paint Its Own Future</h2>
+      <p>
+        This is an interactive Artificial Life study built around one simple question: <strong>what minimal rules let
+        random self-executing programs escape instant extinction and self-organize into complex, evolvable
+        computation?</strong> Every experiment in this article runs in a 1D toy universe inspired by Stephen
+        Wolfram&rsquo;s 1980s cellular automata and Google&rsquo;s <em>Computational Life</em> (Ag&uuml;era y Arcas
+        et&nbsp;al., 2024)&mdash;with one twist. There is no fixed external rule painting the next row. Instead, each
+        row of colored tiles <em>is</em> a tiny computer program that executes on itself and must paint its own next
+        generation onto a <strong>completely blank child strip</strong>.
+      </p>
+      <p>
+        Under standard Brainfuck-like rules, almost every random strip erases itself into black oblivion on step one.
+        Across more than <strong>65 million simulated trajectories</strong>, we systematically flipped the virtual
+        machine&rsquo;s execution physics one switch at a time and uncovered <strong>BFL-Stream</strong>: a minimal
+        hybrid machine where effortless streaming copies combine with nested loops to leap <strong>2,137&times;</strong>
+        out of extinction&mdash;so <strong>1 in 5 random strips</strong> spring to life.
+      </p>
+      <p>
+        Along the way, you will see how <strong>damage-spreading light cones</strong> separate brittle chaos from
+        modular, plateau-dwelling <strong>Class-4</strong> organisms; why those broad plateaus let simple mutations
+        evolve complexity effortlessly; and what happens when we cut the periodic ring open into infinite space,
+        unlocking spontaneous <strong>moving gliders</strong>, <strong>glider guns</strong>, evolved
+        <strong>zero-debris reusable mirrors</strong>, and a working <strong>4-bit bitwise <code>NOT</code>
+        inverter</strong> you can operate live in the browser. No prior background in cellular automata or esoteric
+        programming languages is assumed&mdash;technical details and full data tables stay tucked inside optional
+        drawers so you can follow the story at your own pace.
+      </p>
+    </section>
+
+    <!-- ================================================================ -->
+    <!-- SECTION 0: MEET THE TAPE + WORKED EXAMPLE + WOLFRAM 4 CLASSES -->
+    <!-- ================================================================ -->
+    <section id="basics">
+      <h2><span class="sec-num">Section 0 &mdash; Foundations</span>Meet the Tape &amp; Wolfram&rsquo;s Four Classes</h2>
+      <p>
+        You don&rsquo;t need any background in programming languages or cellular automata to read this article. Every
+        &ldquo;organism&rdquo; here is simply a circular strip of <strong>64 colored tiles</strong> (later 128 or
+        256), chosen from an alphabet of just <strong>11 symbols</strong>. Only black
+        <span class="op-chip" style="background:#101216;color:#fff">o</span> is an empty no-op; the other 10 colors
+        are tiny mechanical instructions.
+      </p>
+      <p>
+        When a tape runs, the machine tracks just three markers (<strong>heads</strong>) sliding along the strip:
+      </p>
+      <ul>
+        <li><span class="hbadge-inline hb-i">I</span> <strong>Instruction head:</strong> points to whichever tile the machine is currently obeying.</li>
+        <li><span class="hbadge-inline hb-r">R</span> <strong>Read head:</strong> points to the tile being looked at on the parent strip.</li>
+        <li><span class="hbadge-inline hb-w">W</span> <strong>Write head:</strong> points to the slot being painted on the blank child strip.</li>
+      </ul>
+
+      <!-- WORKED VISUAL EXAMPLE -->
+      <div class="worked-box">
+        <h4>Worked Example: A 5-Tile Program Painting Itself onto a Blank Strip</h4>
+        <p class="worked-sub">
+          Suppose a parent starts with five tiles&mdash;
+          <span class="op-chip" style="background:#0cc6ce;color:#111">r</span>
+          <span class="op-chip" style="background:#f8d218;color:#111">w</span>
+          <span class="op-chip" style="background:#2d6ceb;color:#fff">&gt;</span>
+          <span class="op-chip" style="background:#f58c14;color:#111">}</span>
+          <span class="op-chip" style="background:#9830d6;color:#fff">l</span>&mdash;followed by empty black
+          <span class="op-chip" style="background:#101216;color:#fff">o</span> tiles.
+          Here is what our imperative baseline (<strong>BFL-Imp</strong>) does over its first 5 ticks:
+        </p>
+
+        <div class="wx-step">
+          <div class="wx-tick">Start</div>
+          <div class="wx-tapes">
+            <div class="wx-row">
+              <span class="wx-rlabel">Parent</span>
+              <div class="wx-cells">
+                <div class="wx-cell" style="background:#0cc6ce;color:#111">r<span class="hbadge hb-i">I</span><span class="hbadge hb-r">R</span></div>
+                <div class="wx-cell" style="background:#f8d218;color:#111">w</div>
+                <div class="wx-cell" style="background:#2d6ceb;color:#fff">&gt;</div>
+                <div class="wx-cell" style="background:#f58c14;color:#111">}</div>
+                <div class="wx-cell" style="background:#9830d6;color:#fff">l</div>
+                <div class="wx-cell" style="background:#101216;color:#fff">o</div>
+              </div>
+            </div>
+            <div class="wx-row">
+              <span class="wx-rlabel">Child</span>
+              <div class="wx-cells">
+                <div class="wx-cell" style="background:#101216;color:#fff">o<span class="hbadge hb-w">W</span></div>
+                <div class="wx-cell" style="background:#101216;color:#fff">o</div>
+                <div class="wx-cell" style="background:#101216;color:#fff">o</div>
+                <div class="wx-cell" style="background:#101216;color:#fff">o</div>
+                <div class="wx-cell" style="background:#101216;color:#fff">o</div>
+                <div class="wx-cell" style="background:#101216;color:#fff">o</div>
+              </div>
+            </div>
+          </div>
+          <div class="wx-explain">All three heads start at slot 0. The child starts completely blank (all black).</div>
+        </div>
+
+        <div class="wx-step">
+          <div class="wx-tick">Tick 1</div>
+          <div class="wx-tapes">
+            <div class="wx-row">
+              <span class="wx-rlabel">Parent</span>
+              <div class="wx-cells">
+                <div class="wx-cell" style="background:#0cc6ce;color:#111">r<span class="hbadge hb-r">R</span></div>
+                <div class="wx-cell" style="background:#f8d218;color:#111">w<span class="hbadge hb-i">I</span></div>
+                <div class="wx-cell" style="background:#2d6ceb;color:#fff">&gt;</div>
+                <div class="wx-cell" style="background:#f58c14;color:#111">}</div>
+                <div class="wx-cell" style="background:#9830d6;color:#fff">l</div>
+                <div class="wx-cell" style="background:#101216;color:#fff">o</div>
+              </div>
+            </div>
+            <div class="wx-row">
+              <span class="wx-rlabel">Child</span>
+              <div class="wx-cells">
+                <div class="wx-cell" style="background:#101216;color:#fff">o<span class="hbadge hb-w">W</span></div>
+                <div class="wx-cell" style="background:#101216;color:#fff">o</div>
+                <div class="wx-cell" style="background:#101216;color:#fff">o</div>
+                <div class="wx-cell" style="background:#101216;color:#fff">o</div>
+                <div class="wx-cell" style="background:#101216;color:#fff">o</div>
+                <div class="wx-cell" style="background:#101216;color:#fff">o</div>
+              </div>
+            </div>
+          </div>
+          <div class="wx-explain"><span class="hbadge-inline hb-i">I</span> obeys cyan <span class="op-chip" style="background:#0cc6ce;color:#111">r</span> (loop start <code>[</code>): since <span class="hbadge-inline hb-r">R</span> isn&rsquo;t black, we enter the loop and step to slot 1.</div>
+        </div>
+
+        <div class="wx-step">
+          <div class="wx-tick">Tick 2</div>
+          <div class="wx-tapes">
+            <div class="wx-row">
+              <span class="wx-rlabel">Parent</span>
+              <div class="wx-cells">
+                <div class="wx-cell" style="background:#0cc6ce;color:#111">r<span class="hbadge hb-r">R</span></div>
+                <div class="wx-cell" style="background:#f8d218;color:#111">w</div>
+                <div class="wx-cell" style="background:#2d6ceb;color:#fff">&gt;<span class="hbadge hb-i">I</span></div>
+                <div class="wx-cell" style="background:#f58c14;color:#111">}</div>
+                <div class="wx-cell" style="background:#9830d6;color:#fff">l</div>
+                <div class="wx-cell" style="background:#101216;color:#fff">o</div>
+              </div>
+            </div>
+            <div class="wx-row">
+              <span class="wx-rlabel">Child</span>
+              <div class="wx-cells">
+                <div class="wx-cell wx-glow" style="background:#0cc6ce;color:#111">r<span class="hbadge hb-w">W</span></div>
+                <div class="wx-cell" style="background:#101216;color:#fff">o</div>
+                <div class="wx-cell" style="background:#101216;color:#fff">o</div>
+                <div class="wx-cell" style="background:#101216;color:#fff">o</div>
+                <div class="wx-cell" style="background:#101216;color:#fff">o</div>
+                <div class="wx-cell" style="background:#101216;color:#fff">o</div>
+              </div>
+            </div>
+          </div>
+          <div class="wx-explain">Yellow <span class="op-chip" style="background:#f8d218;color:#111">w</span> copies Parent[0] onto Child[0]!</div>
+        </div>
+
+        <div class="wx-step">
+          <div class="wx-tick">Ticks 3&ndash;4</div>
+          <div class="wx-tapes">
+            <div class="wx-row">
+              <span class="wx-rlabel">Parent</span>
+              <div class="wx-cells">
+                <div class="wx-cell" style="background:#0cc6ce;color:#111">r</div>
+                <div class="wx-cell" style="background:#f8d218;color:#111">w<span class="hbadge hb-r">R</span></div>
+                <div class="wx-cell" style="background:#2d6ceb;color:#fff">&gt;</div>
+                <div class="wx-cell" style="background:#f58c14;color:#111">}</div>
+                <div class="wx-cell" style="background:#9830d6;color:#fff">l<span class="hbadge hb-i">I</span></div>
+                <div class="wx-cell" style="background:#101216;color:#fff">o</div>
+              </div>
+            </div>
+            <div class="wx-row">
+              <span class="wx-rlabel">Child</span>
+              <div class="wx-cells">
+                <div class="wx-cell" style="background:#0cc6ce;color:#111">r</div>
+                <div class="wx-cell" style="background:#101216;color:#fff">o<span class="hbadge hb-w">W</span></div>
+                <div class="wx-cell" style="background:#101216;color:#fff">o</div>
+                <div class="wx-cell" style="background:#101216;color:#fff">o</div>
+                <div class="wx-cell" style="background:#101216;color:#fff">o</div>
+                <div class="wx-cell" style="background:#101216;color:#fff">o</div>
+              </div>
+            </div>
+          </div>
+          <div class="wx-explain">Blue <span class="op-chip" style="background:#2d6ceb;color:#fff">&gt;</span> nudges <span class="hbadge-inline hb-r">R</span> right; orange <span class="op-chip" style="background:#f58c14;color:#111">}</span> nudges <span class="hbadge-inline hb-w">W</span> right. Both now sit at slot 1.</div>
+        </div>
+
+        <div class="wx-step">
+          <div class="wx-tick">Tick 5</div>
+          <div class="wx-tapes">
+            <div class="wx-row">
+              <span class="wx-rlabel">Parent</span>
+              <div class="wx-cells">
+                <div class="wx-cell" style="background:#0cc6ce;color:#111">r<span class="hbadge hb-i">I</span></div>
+                <div class="wx-cell" style="background:#f8d218;color:#111">w<span class="hbadge hb-r">R</span></div>
+                <div class="wx-cell" style="background:#2d6ceb;color:#fff">&gt;</div>
+                <div class="wx-cell" style="background:#f58c14;color:#111">}</div>
+                <div class="wx-cell" style="background:#9830d6;color:#fff">l</div>
+                <div class="wx-cell" style="background:#101216;color:#fff">o</div>
+              </div>
+            </div>
+            <div class="wx-row">
+              <span class="wx-rlabel">Child</span>
+              <div class="wx-cells">
+                <div class="wx-cell" style="background:#0cc6ce;color:#111">r</div>
+                <div class="wx-cell" style="background:#101216;color:#fff">o<span class="hbadge hb-w">W</span></div>
+                <div class="wx-cell" style="background:#101216;color:#fff">o</div>
+                <div class="wx-cell" style="background:#101216;color:#fff">o</div>
+                <div class="wx-cell" style="background:#101216;color:#fff">o</div>
+                <div class="wx-cell" style="background:#101216;color:#fff">o</div>
+              </div>
+            </div>
+          </div>
+          <div class="wx-explain">Purple <span class="op-chip" style="background:#9830d6;color:#fff">l</span> (loop end <code>]</code>) sees that slot 1 isn&rsquo;t black, so <span class="hbadge-inline hb-i">I</span> jumps back to <code>r</code>! The loop repeats until it hits black <code>o</code> at slot 5&mdash;rebuilding the whole program cleanly.</div>
+        </div>
+      </div>
+
+      <p>
+        Now notice the twist that defines <strong>BFL-Stream</strong>: instead of forcing a program to manually copy
+        and manually nudge both heads, what if the machine behaves like a <strong>conveyor belt</strong>&mdash;automatically
+        painting a copy and advancing <span class="hbadge-inline hb-r">R</span> and <span class="hbadge-inline hb-w">W</span>
+        on every single tick&mdash;while keeping those exact same nested <code>r ... l</code> loop brackets? Suddenly,
+        the instructions don&rsquo;t waste effort on basic survival; they <em>steer</em> the belt (reversing head
+        directions, shifting colors by &plusmn;1, swapping heads, and looping over sub-regions).
+      </p>
+
+      <details class="deep-dive">
+        <summary>
+          <span class="dd-title"><span class="dd-badge">Reference</span>Complete 11-Opcode Alphabet (BFL-Imp vs. BFL-Stream)</span>
+          <span class="dd-chevron"></span>
+        </summary>
+        <div class="dd-body">
+          <div class="table-wrap" style="margin:0.2rem 0 0">
+            <table>
+              <thead>
+                <tr>
+                  <th>Val</th><th>Tile</th><th>Code</th>
+                  <th>BFL-Imp (Manual)</th>
+                  <th>BFL-Stream (Conveyor Belt + Brackets)</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr><td class="num">0</td><td><span class="op-chip" style="background:#101216;color:#fff">o</span></td><td><code>O</code></td><td>No-op (zero / loop stop)</td><td>No-op (still auto-writes &amp; rolls heads!)</td></tr>
+                <tr><td class="num">1</td><td><span class="op-chip" style="background:#eb3434;color:#fff">&lt;</span></td><td><code>MRL</code></td><td>Move Read left 1 slot</td><td>Steer Read belt left (<code>read_dir = -1</code>)</td></tr>
+                <tr><td class="num">2</td><td><span class="op-chip" style="background:#2d6ceb;color:#fff">&gt;</span></td><td><code>MRR</code></td><td>Move Read right 1 slot</td><td>Steer Read belt right (<code>read_dir = +1</code>)</td></tr>
+                <tr><td class="num">3</td><td><span class="op-chip" style="background:#18b044;color:#fff">{</span></td><td><code>MWL</code></td><td>Move Write left 1 slot</td><td>Steer Write belt left (<code>write_dir = -1</code>)</td></tr>
+                <tr><td class="num">4</td><td><span class="op-chip" style="background:#f58c14;color:#111">}</span></td><td><code>MWR</code></td><td>Move Write right 1 slot</td><td>Steer Write belt right (<code>write_dir = +1</code>)</td></tr>
+                <tr><td class="num">5</td><td><span class="op-chip" style="background:#9830d6;color:#fff">l</span></td><td><code>MIL</code></td><td>Loop end (<code>]</code>): if Read &ne; 0, jump back to <code>r</code></td><td>Same matched loop end (<code>]</code>)</td></tr>
+                <tr><td class="num">6</td><td><span class="op-chip" style="background:#0cc6ce;color:#111">r</span></td><td><code>MIR</code></td><td>Loop start (<code>[</code>): if Read = 0, skip past <code>l</code></td><td>Same matched loop start (<code>[</code>)</td></tr>
+                <tr><td class="num">7</td><td><span class="op-chip" style="background:#f266b0;color:#fff">s</span></td><td><code>S</code></td><td>Swap Read &harr; Write positions</td><td>Swap Read &harr; Write positions</td></tr>
+                <tr><td class="num">8</td><td><span class="op-chip" style="background:#925222;color:#fff">p</span></td><td><code>WP</code></td><td>Write <code>(Read + 1) mod 11</code></td><td>Set paint shift <code>write_delta = +1</code></td></tr>
+                <tr><td class="num">9</td><td><span class="op-chip" style="background:#f8d218;color:#111">w</span></td><td><code>WE</code></td><td>Copy <code>Read</code> unchanged</td><td>Set paint shift <code>write_delta = 0</code></td></tr>
+                <tr><td class="num">10</td><td><span class="op-chip" style="background:#f4f4f8;color:#111">m</span></td><td><code>WM</code></td><td>Write <code>(Read - 1) mod 11</code></td><td>Set paint shift <code>write_delta = -1</code></td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p style="font-size:0.84rem;color:var(--ink-muted);margin:0.65rem 0 0">
+            <strong>Why <code>r</code> checks <code>Read = 0</code> while <code>l</code> checks <code>Read &ne; 0</code>:</strong>
+            Together <code>r ... l</code> form a standard <code>while (Read &ne; 0)</code> loop (like Brainfuck&rsquo;s <code>[ ... ]</code>). At the start (<code>r</code>), you skip past the loop when the condition is false (<code>0</code>); at the end (<code>l</code>), you jump back to repeat when the condition is true (<code>&ne; 0</code>). In <code>BFL-Stream</code>, after obeying each tile, the machine always paints <code>(src[read] + write_delta) mod 11</code> onto <code>dst[write]</code> and steps both data heads by their velocities.
+          </p>
+        </div>
+      </details>
+
+      <h3>A Quick Guide to Wolfram&rsquo;s Four Classes</h3>
+      <p>
+        When you stack 1D generations vertically, almost every dynamical system in nature and computing falls into
+        one of <strong>four qualitative classes</strong>, first categorized by Stephen Wolfram (1984):
+      </p>
+      <div class="primer-grid">
+        <div class="primer-card">
+          <h4>Class 1 &mdash; Extinction</h4>
+          <p>No matter where you start, all activity dies out quickly into a uniform blank slate or a completely frozen fixed point. Nothing ever happens again.</p>
+        </div>
+        <div class="primer-card">
+          <h4>Class 2 &mdash; Periodic &amp; Odometers</h4>
+          <p>Patterns lock into tidy, predictable stripes, crystal checkerboards, or simple repeating counters. Perturb one tile, and the change stays trapped or disappears.</p>
+        </div>
+        <div class="primer-card">
+          <h4>Class 3 &mdash; Turbulent Chaos</h4>
+          <p>Boiling, TV-static-like randomness across the whole strip. Flip a single tile at generation 0, and the difference explodes outward across the entire tape like wildfire.</p>
+        </div>
+        <div class="primer-card">
+          <h4>Class 4 &mdash; The Edge of Chaos</h4>
+          <p>The rarest, most interesting regime: <strong>localized persistent structures</strong>&mdash;gliders, memory wires, colliding wavefronts, and modular sub-engines&mdash;traveling across a structured background. This is where universal computation lives.</p>
+        </div>
+      </div>
+
+      <figure class="fig-card">
+        <span class="fig-sublabel">Figure 1 &middot; Wolfram&rsquo;s four classes, all found inside BFL-Stream <span class="fig-hint">Click to zoom</span></span>
+        <img src="img/wolfram_4classes_bfl.png" alt="Real examples of Wolfram Class 1, Class 2, Class 3, and Class 4 inside BFL-Stream" />
+        <figcaption>
+          <strong>All four Wolfram classes emerge naturally from random 64-tile <code>BFL-Stream</code> seeds.</strong>
+          From left to right: a tape collapsing to black oblivion (Class&nbsp;1); a crisp 24-generation green/gold
+          crystal (Class&nbsp;2); boiling full-tape turbulence (Class&nbsp;3); and a modular <strong>True Class&nbsp;4</strong>
+          organism with stable vertical memory lanes alongside localized computing pockets that fire a delayed cascade
+          at generation&nbsp;90.
+        </figcaption>
+      </figure>
+    </section>
+
+    <!-- ================================================================ -->
+    <!-- SECTION 1: FINDING BFL-STREAM -->
+    <!-- ================================================================ -->
+    <section id="finding-stream">
+      <h2><span class="sec-num">Section 1 &mdash; Discovery</span>How We Found BFL-Stream</h2>
+      <p>
+        We didn&rsquo;t set out to invent <code>BFL-Stream</code>. We started by comparing four minimalist 1D
+        machines on the exact same 11-tile alphabet to see what makes spontaneous self-construction possible:
+      </p>
+
+      <div class="vm-grid">
+        <div class="vm-card">
+          <div class="vm-card-head">
+            <h4>BFL-Imp (Imperative Baseline)</h4>
+            <span class="vm-cli">mask 000 &middot; bf6</span>
+          </div>
+          <p><span class="vm-k">The idea:</span> Standard manual Brainfuck-like execution with matched <code>r...l</code> brackets. Every move and every copy must be explicitly coded.</p>
+          <p><span class="vm-k">What happened:</span> Survival is brutal&mdash;only <strong>1 in 11,000</strong> random tapes (<code>0.009%</code>) enters a non-trivial cycle. Almost everything is Class&nbsp;1.</p>
+        </div>
+
+        <div class="vm-card vm-jump">
+          <div class="vm-card-head">
+            <h4>BFL-Jump (No Brackets Control)</h4>
+            <span class="vm-cli">bf9</span>
+          </div>
+          <p><span class="vm-k">The idea:</span> Delete matched brackets and let <code>l</code> jump straight to wherever the Read head currently sits. Are structural brackets really necessary?</p>
+          <p><span class="vm-k">What happened:</span> <strong>0 cycles in 20,000,000 random tapes!</strong> Advancing Read inside a copy loop drags the jump target forward, making self-copying structurally impossible.</p>
+        </div>
+
+        <div class="vm-card vm-inertial">
+          <div class="vm-card-head">
+            <h4>BFL-Inertial (Conveyor Belt + Bounce)</h4>
+            <span class="vm-cli">mask 111 &middot; bf7</span>
+          </div>
+          <p><span class="vm-k">The idea:</span> Flip three switches at once&mdash;<strong>AutoWrite</strong> every tick, <strong>Inertial</strong> rolling heads, and <strong>Bounce</strong> (<code>l</code>/<code>r</code> reverse instruction direction instead of using brackets).</p>
+          <p><span class="vm-k">What happened:</span> Spontaneous oscillators jumped <strong>2,300&times;</strong> to <strong>21.0%</strong>! Suddenly 1 in 5 random tapes came alive.</p>
+        </div>
+
+        <div class="vm-card vm-stream">
+          <div class="vm-card-head">
+            <h4>BFL-Stream (The Surprise Winner)</h4>
+            <span class="vm-cli">mask 011 &middot; AutoWrite + Inertial + Brackets</span>
+          </div>
+          <p><span class="vm-k">The idea:</span> Born when we tested all 8 on/off combinations of <code>BFL-Inertial</code>&rsquo;s three switches to find out <em>which</em> switch caused the 2,300&times; explosion.</p>
+          <p><span class="vm-k">What happened:</span> Keeping <strong>free copying + rolling heads</strong> while restoring <strong>matched brackets</strong> kept the 20.3% oscillator rate&mdash;and beat <code>BFL-Inertial</code> by <strong>26&times;</strong> on ultra-complex organisms!</p>
+        </div>
+      </div>
+
+      <p>
+        That 40-million-tape dissection revealed a crisp <strong>two-way synergy</strong>: turning on
+        <strong>AutoWrite alone</strong> (<code>0.008%</code>) or <strong>Inertial heads alone</strong>
+        (<code>0.010%</code>) does nothing at all. Only when <em>both</em> are on does effortless self-copying
+        become the default physics of the tape. And once copying is free, swapping simple 1D bounces back for
+        Turing-complete <strong>nested brackets</strong> (<code>BFL-Stream</code>) unlocks a dramatic leap in
+        structural complexity&mdash;dominating every single tape width we tested (from 32 up to 256 tiles):
+      </p>
+
+      <figure class="fig-card">
+        <span class="fig-sublabel">Figure 2 &middot; 3-switch causal ablation (40M tapes) &amp; tape-width scaling (17M tapes) <span class="fig-hint">Click to zoom</span></span>
+        <img src="img/fig_s1_ablation_and_width.png" alt="Left: 3-switch ablation showing BFL-Stream leaping 2137x and peaking at score 1349. Right: BFL-Stream dominating all widths L=32 to 256 over BFL-Inertial, BFL-Stream-Reflect, and BFL-Imp." />
+        <figcaption>
+          <strong>(A)</strong> Only the two machines with <code>AutoWrite &and; Inertial</code> (<code>BFL-Stream</code>
+          and <code>BFL-Inertial</code>) cross 20% oscillators; <code>BFL-Stream</code> reaches the highest complexity
+          score (1,349) and longest cycle (161,051).
+          <strong>(B)</strong> Across tape widths <code>L = 32..256</code>, <code>BFL-Stream</code> generates
+          <strong>4.5&times;&ndash;11.5&times;</strong> more high-complexity organisms (score &ge; 300) than
+          <code>BFL-Inertial</code> and <strong>7,000&times;&ndash;15,000&times;</strong> more than <code>BFL-Imp</code>.
+        </figcaption>
+      </figure>
+
+      <!-- COLLAPSIBLE METHODS -->
+      <details class="deep-dive">
+        <summary>
+          <span class="dd-title"><span class="dd-badge">Under the Hood</span>How We Search Millions of Tapes Without Running Out of RAM (Hybrid TapeSet + Brent)</span>
+          <span class="dd-chevron"></span>
+        </summary>
+        <div class="dd-body">
+          <p>
+            Checking whether a 1D tape enters a cycle up to 2,000,000 generations faces a speed-vs.-memory trade-off:
+            a hash table finds short cycles in 1 evaluation/step but blows up RAM on mega-runs, while pointer-only
+            algorithms (Floyd or Brent) use <em>O</em>(1) RAM but pay 2&ndash;3&times; replay overhead on the &gt;99.9%
+            of seeds that finish quickly. Our C engine combines both with 100% bit-exact parity:
+          </p>
+          <div class="arch-diagram" aria-label="Hybrid TapeSet and Brent cycle detection architecture">
+            <svg viewBox="0 0 860 155" xmlns="http://www.w3.org/2000/svg">
+              <defs>
+                <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b"/>
+                </marker>
+              </defs>
+              <rect x="8" y="42" width="110" height="62" rx="8" fill="#f0f6fb" stroke="#1d5b8c" stroke-width="1.8"/>
+              <text x="63" y="68" text-anchor="middle" font-size="13" font-weight="700" fill="#14181d">Seed P₀</text>
+              <text x="63" y="88" text-anchor="middle" font-size="11" fill="#525b66">32..256 tiles</text>
+              <line x1="118" y1="73" x2="156" y2="73" stroke="#64748b" stroke-width="1.8" marker-end="url(#arr)"/>
+              <rect x="160" y="22" width="225" height="102" rx="8" fill="#eef8f2" stroke="#1f7a4c" stroke-width="1.8"/>
+              <text x="272" y="46" text-anchor="middle" font-size="13" font-weight="700" fill="#16613b">Stage 1: L1 TapeSet</text>
+              <text x="272" y="66" text-anchor="middle" font-size="11" fill="#1d2228">Steps 0 .. 4,096 (gen-stamped)</text>
+              <text x="272" y="84" text-anchor="middle" font-size="11" fill="#525b66">O(1) reset (gen++), 1 eval/step</text>
+              <text x="272" y="104" text-anchor="middle" font-size="11" font-weight="700" fill="#1f7a4c">&gt;99.9% of seeds terminate here</text>
+              <line x1="385" y1="45" x2="455" y2="30" stroke="#1f7a4c" stroke-width="1.8" marker-end="url(#arr)"/>
+              <rect x="460" y="6" width="175" height="48" rx="7" fill="#ffffff" stroke="#1f7a4c" stroke-width="1.5"/>
+              <text x="547" y="27" text-anchor="middle" font-size="12" font-weight="700" fill="#16613b">Exact (Cycle, Seq)</text>
+              <text x="547" y="44" text-anchor="middle" font-size="10.5" fill="#525b66">Zero replay; trace in RAM</text>
+              <line x1="385" y1="95" x2="455" y2="105" stroke="#b36b00" stroke-width="1.8" marker-end="url(#arr)"/>
+              <text x="420" y="118" text-anchor="middle" font-size="10" font-weight="700" fill="#b36b00">&gt;4,096</text>
+              <rect x="460" y="68" width="225" height="78" rx="8" fill="#fef8eb" stroke="#b36b00" stroke-width="1.8"/>
+              <text x="572" y="90" text-anchor="middle" font-size="13" font-weight="700" fill="#8a5300">Stage 2: Brent O(1)-RAM</text>
+              <text x="572" y="108" text-anchor="middle" font-size="11" fill="#1d2228">Only 2 Tape structs in memory</text>
+              <text x="572" y="126" text-anchor="middle" font-size="11" fill="#525b66">Phase A: exact λ &middot; Phase B: exact μ</text>
+              <line x1="685" y1="107" x2="718" y2="107" stroke="#b36b00" stroke-width="1.8" marker-end="url(#arr)"/>
+              <rect x="722" y="75" width="130" height="64" rx="7" fill="#ffffff" stroke="#b36b00" stroke-width="1.5"/>
+              <text x="787" y="99" text-anchor="middle" font-size="11.5" font-weight="700" fill="#8a5300">Exact (λ, μ+λ)</text>
+              <text x="787" y="117" text-anchor="middle" font-size="10" fill="#525b66">O(1) disk stream</text>
+            </svg>
+          </div>
+        </div>
+      </details>
+
+      <details class="deep-dive">
+        <summary>
+          <span class="dd-title"><span class="dd-badge">Under the Hood</span>How We Filter Out Boring Odometers (LZ77 Delta Complexity Score)</span>
+          <span class="dd-chevron"></span>
+        </summary>
+        <div class="dd-body">
+          <p>
+            Ranking tapes by raw cycle length mostly finds 1-column odometers (63 frozen tiles + 1 ticking column).
+            Instead, we skip startup rows <code>0..1</code>, form the generation-to-generation difference stream
+            &Delta;<sub><em>t</em></sub>[<em>x</em>] (so frozen tiles become zeros), and score every candidate over up
+            to 256 generations:
+          </p>
+          <div class="formula-block">
+            Score &nbsp;=&nbsp; 100 &middot; (<em>T</em><sub>LZ</sub>(&Delta;) / (rows &middot; <em>L</em>/64)) &middot; (<em>A</em> / <em>L</em>) &middot; (0.4 + 0.6 &middot; <em>H</em><sub>&Delta;</sub> / log<sub>2</sub> 11) &middot; min(1, rows / 128)
+            <span class="f-note">
+              <em>T</em><sub>LZ</sub>(&Delta;) = hash-chain LZ77 token count; <em>A</em> = active columns changing &ge;2 times; <em>H</em><sub>&Delta;</sub> = Shannon entropy of non-zero changes. Normalized by <em>L</em>/64 so scores remain directly comparable across <em>L</em> = 32, 64, 128, and 256.
+            </span>
+          </div>
+        </div>
+      </details>
+    </section>
+
+    <!-- ================================================================ -->
+    <!-- SECTION 2: FIELD GUIDE TO THE BFL-STREAM ZOO -->
+    <!-- ================================================================ -->
+    <section id="zoo">
+      <h2><span class="sec-num">Section 2 &mdash; Exploring the Zoo</span>A Field Guide to BFL-Stream Tapestries</h2>
+      <p>
+        Before diving into perturbation physics, explore what actually lives inside <code>BFL-Stream</code> right in
+        your browser. Switch between our curated Class-2, Class-3, True Class-4, and wide-tape (<code>L = 128</code>
+        and <code>L = 256</code>) discoveries&mdash;or click <strong>Hunt Oscillator</strong> to watch how quickly
+        random seeds spring into rhythmic tapestries compared to imperative <code>BFL-Imp</code>.
+      </p>
+
+      <!-- INTERACTIVE DEMO 1 -->
+      <div class="demo-card" id="demo1">
+        <div class="demo-head">
+          <div><span class="demo-tag">Try It Live &middot; Demo 1</span><span class="demo-title">BFL-Stream Tapestry &amp; Wide-Tape Playground</span></div>
+        </div>
+        <p class="demo-desc">
+          Runs the exact variable-width 1D virtual machines live in your browser (<code>L = 64, 128, 256</code>).
+          Inspect any curated organism, edit its DNA directly, or press <strong>Hunt Oscillator</strong> to compare
+          how effortlessly <code>BFL-Stream</code> comes alive. Hover any pixel to read its column and instruction.
+        </p>
+        <div class="controls">
+          <select id="demo1-preset" aria-label="Curated specimen">
+            <option value="stream_c4">BFL-Stream (L=64) &mdash; True Class 4 (cx=678, 90-gen wire!)</option>
+            <option value="stream_c3">BFL-Stream (L=64) &mdash; Class 3 Chaos Champion (cx=1,349)</option>
+            <option value="stream_c2">BFL-Stream (L=64) &mdash; Class 2 Periodic Crystal (cyc=24)</option>
+            <option value="stream_128">BFL-Stream (L=128) &mdash; Wide True Class 4 (cx=734)</option>
+            <option value="stream_256">BFL-Stream (L=256) &mdash; Wide Tapestry (cx=860)</option>
+            <option value="inertial_c4">BFL-Inertial (L=64) &mdash; Localized Cascade (cx=696)</option>
+            <option value="imp_312">BFL-Imp (L=64) &mdash; Period-312 Sawtooth</option>
+          </select>
+          <select id="demo1-vm" aria-label="Select VM">
+            <option value="bfl-stream">VM: BFL-Stream (011)</option>
+            <option value="bfl-inertial">VM: BFL-Inertial (111)</option>
+            <option value="bfl-stream-reflect">VM: BFL-Stream-Reflect</option>
+            <option value="bfl-imp">VM: BFL-Imp (000)</option>
+            <option value="bfl-jump">VM: BFL-Jump (bf9)</option>
+          </select>
+          <select id="demo1-width" aria-label="Tape width">
+            <option value="64">Width: 64</option>
+            <option value="128">Width: 128</option>
+            <option value="256">Width: 256</option>
+          </select>
+          <button type="button" id="demo1-rand">Random Seed</button>
+          <button type="button" id="demo1-hunt" class="primary">Hunt Oscillator</button>
+        </div>
+        <input type="text" id="demo1-dna" class="dna-input" maxlength="256" aria-label="Seed DNA string" />
+        <canvas id="demo1-canvas" class="sim-canvas"></canvas>
+        <div class="meter-row-4">
+          <div class="meter-box m-blue"><span class="m-label">Cycle (PCL)</span><span class="m-val" id="d1-cycle">&mdash;</span></div>
+          <div class="meter-box m-green"><span class="m-label">Sequence (PSL)</span><span class="m-val" id="d1-seq">&mdash;</span></div>
+          <div class="meter-box m-red"><span class="m-label">LZ77 Score</span><span class="m-val" id="d1-cx">&mdash;</span></div>
+          <div class="meter-box"><span class="m-label">Tries</span><span class="m-val" id="d1-tries">Preset</span></div>
+        </div>
+        <div class="demo-status" id="demo1-status"></div>
+      </div>
+    </section>
+
+    <!-- ================================================================ -->
+    <!-- SECTION 3: CHAOS OR COMPUTATION? DAMAGE-SPREADING LIGHT CONES -->
+    <!-- ================================================================ -->
+    <section id="light-cones">
+      <h2><span class="sec-num">Section 3 &mdash; The Litmus Test</span>Chaos or Computation? Perturbation Light Cones</h2>
+      <p>
+        When we first saw our record-breaking <code>BFL-Stream</code> organism (complexity score <strong>1,349</strong>),
+        it looked thrilling&mdash;all 64 columns boiling with unpredictable color shifts. But a critical question
+        nagging at any cellular-automaton researcher is: <strong>is that true Class-4 computation, or just Class-3
+        boiling noise?</strong>
+      </p>
+      <p>
+        Compression alone cannot tell them apart cleanly, because loud chaotic static is hard to compress too!
+        Physicists use a sharper diagnostic called a <strong>damage-spreading light cone</strong>: take a tape,
+        <strong>flip just 1 single tile at generation 0</strong>, run both the original and the mutant side by side,
+        and highlight every cell where the two futures disagree.
+      </p>
+      <ul>
+        <li>In <strong>Class&nbsp;2 (Periodic)</strong>, the 1-tile poke dies out or stays trapped in place.</li>
+        <li>In <strong>Class&nbsp;3 (Chaos)</strong>, the 1-tile poke detonates into a solid chaotic wildfire across the entire strip.</li>
+        <li>In <strong>True Class&nbsp;4 (Edge of Chaos)</strong>, the 1-tile poke travels cleanly as a <strong>localized glider, wire, or delayed logic pulse</strong>&mdash;affecting some parts of the tape while leaving other structures untouched!</li>
+      </ul>
+
+      <p>
+        When we ran this test on our <code>score = 1,349</code> champion across all 640 possible 1-tile mutations,
+        we caught a huge surprise: <strong>94.4% of its mutations exploded into full-tape chaos</strong> (average
+        damage 74% of the strip!). Maximizing raw LZ77 score alone had steered us straight into <strong>Class-3
+        turbulence</strong>.
+      </p>
+      <p>
+        Once we plotted <em>both</em> axes together&mdash;<strong>LZ77 Complexity vs. Mean Damage Spreading</strong>&mdash;across
+        35,000 complex <code>BFL-Stream</code> candidates from 2,000,000 random seeds, the entire Wolfram landscape
+        snapped into focus, cleanly separating <strong>3,733 True Class-4 organisms</strong> from Class-3 chaos:
+      </p>
+
+      <figure class="fig-card">
+        <span class="fig-sublabel">Figure 3 &middot; The (LZ77 Complexity, Damage Spreading) Wolfram phase map <span class="fig-hint">Click to zoom</span></span>
+        <img src="img/fig_s2_wolfram_damage_map.png" alt="Left: Scatter plot separating Class 2, True Class 4, and Class 3 in BFL-Stream. Right: Share of True Class 4 climbs 3.6x from L=64 to L=256." />
+        <figcaption>
+          <strong>(A) Two axes beat one:</strong> plotting LZ77 complexity against single-tile damage separates Class&nbsp;2
+          (left), <strong>True Class&nbsp;4</strong> (green center: high complexity <em>and</em> localized damage
+          0.05&ndash;0.35), and Class&nbsp;3 chaos (red right).
+          <strong>(B) The width localization shift:</strong> as tape width grows from <code>L = 64 &rarr; 128 &rarr; 256</code>,
+          the share of high-complexity organisms that are <strong>True Class&nbsp;4 jumps 3.6&times;</strong>
+          (12.7% &rarr; 26.4% &rarr; <strong>45.5%</strong>)!
+        </figcaption>
+      </figure>
+
+      <figure class="fig-card">
+        <span class="fig-sublabel">Figure 4 &middot; Real single-tile perturbation light cones inside BFL-Stream <span class="fig-hint">Click to zoom</span></span>
+        <img src="img/lightcones_c2_c4_c3.png" alt="Side-by-side yellow damage-spreading light cones for Class 2, True Class 4 (90-generation memory wire triggering two localized bursts), and Class 3 chaos" />
+        <figcaption>
+          <strong>Look at the middle panel (True Class&nbsp;4, <code>cx = 678</code>):</strong> flipping a single tile
+          at column&nbsp;11 sends a razor-thin 1-column memory bit straight down the tape for <strong>90 full
+          generations</strong>&mdash;until the right-hand computational zone hits its countdown, reads that bit, and
+          fires <strong>two synchronized localized output bursts</strong> (leaving the rest of the tape untouched!).
+          Compare with Class&nbsp;2 absorption (left) and Class&nbsp;3 wildfire (right).
+        </figcaption>
+      </figure>
+
+      <!-- INTERACTIVE DEMO 2: CLICK-TO-PERTURB LIGHT CONE EXPLORER -->
+      <div class="demo-card" id="demo2">
+        <div class="demo-head">
+          <div><span class="demo-tag">Try It Live &middot; Demo 2</span><span class="demo-title">Click-to-Perturb Damage-Spreading Light Cone Explorer</span></div>
+        </div>
+        <p class="demo-desc">
+          Click <strong>any tile in Generation&nbsp;0</strong> below to mutate that single column (clicking the same
+          tile again cycles through all 10 alternate symbols). Watch the glowing yellow difference cone on the right
+          reveal the tape&rsquo;s hidden wiring! On <strong>True Class&nbsp;4</strong>, try clicking
+          <strong>Column&nbsp;11</strong> (the 90-gen wire), <strong>Column&nbsp;4</strong> (the sensitive core engine),
+          and <strong>Column&nbsp;25</strong> (the quiet data bus).
+        </p>
+        <div class="controls">
+          <select id="demo2-preset" aria-label="Perturbation organism">
+            <option value="c4">True Class 4 (cx=678, 74% localized &mdash; try col 11, 4, 25!)</option>
+            <option value="c3">Class 3 Chaos (cx=1,349, 94% wildfire)</option>
+            <option value="c2">Class 2 Periodic (cyc=24, 84% absorbed)</option>
+          </select>
+          <button type="button" id="demo2-cycle" class="primary">Try Next Symbol at Selected Col</button>
+        </div>
+        <div class="tape-label">Generation 0 Seed &mdash; click any of the 64 tiles to poke it:</div>
+        <div class="tape-grid" id="demo2-strip"></div>
+        <div class="cone-trio">
+          <div class="cone-panel"><span>Original Tapestry</span><canvas id="demo2-orig" class="sim-canvas"></canvas></div>
+          <div class="cone-panel"><span>1-Tile Mutant</span><canvas id="demo2-mut" class="sim-canvas"></canvas></div>
+          <div class="cone-panel"><span>Difference Light Cone</span><canvas id="demo2-cone" class="sim-canvas"></canvas></div>
+        </div>
+        <div class="meter-row">
+          <div class="meter-box"><span class="m-label">Poked Tile</span><span class="m-val" id="d2-col" style="font-size:1.0rem">&mdash;</span></div>
+          <div class="meter-box m-blue"><span class="m-label">Mean Tape Difference</span><span class="m-val" id="d2-dmg">&mdash;</span></div>
+          <div class="meter-box"><span class="m-label">Response Class</span><span class="m-val" id="d2-class" style="font-size:1.0rem">&mdash;</span></div>
+        </div>
+        <div class="demo-status" id="demo2-status"></div>
+      </div>
+    </section>
+
+    <!-- ================================================================ -->
+    <!-- SECTION 4: MODULAR ANATOMY, MUTATION PLATEAUS & 1D EVOLUTION -->
+    <!-- ================================================================ -->
+    <section id="plateaus">
+      <h2><span class="sec-num">Section 4 &mdash; Robustness &amp; Evolution</span>Modular Anatomy &amp; Smooth Mutation Plateaus</h2>
+      <p>
+        In Demo&nbsp;2 above, you probably noticed something strange while clicking different tiles on the True Class-4
+        organism: poking slot&nbsp;4 blew up the whole tapestry, yet poking slot&nbsp;25 barely made a ripple. To see
+        what is going on, we designed a simple two-part experiment called a <strong>640-mutant neighborhood audit</strong>:
+      </p>
+      <ol>
+        <li><strong>Step 1 &mdash; X-ray three individual tapes (Panel&nbsp;A):</strong> Take <em>one</em> Class-2 tape, <em>one</em> True Class-4 tape (our 90-gen wire), and <em>one</em> Class-3 tape (our <code>cx = 1,349</code> champion). For each tape, go slot by slot from 0 to 63 and test all 10 other possible colors&mdash;creating all <strong>64 &times; 10 = 640 single-typo neighbors</strong>. Plotting the average damage at each slot gives an X-ray of which tiles act as &ldquo;vital organs&rdquo; versus &ldquo;quiet memory.&rdquo;</li>
+        <li><strong>Step 2 &mdash; Check whether it holds across the whole population (Panel&nbsp;B):</strong> One tape could just be a lucky fluke! So we ran the exact same exhaustive 640-mutant test on <strong>150 randomly sampled complex organisms</strong>&mdash;50 True Class-4 tapes, 50 Class-3 tapes with the <em>exact same average starting score</em> (~515), and 50 extreme Class-3 tapes (average score ~780)&mdash;totalling <strong>96,000 single-tile mutants</strong>. For every organism, we ask: <em>how much of its original complexity survives a random 1-tile typo?</em></li>
+      </ol>
+
+      <figure class="fig-card">
+        <span class="fig-sublabel">Figure 5 &middot; Single-tape anatomy X-ray (A) &amp; 150-organism population proof (B) <span class="fig-hint">Click to zoom</span></span>
+        <img src="img/fig_s3_perturb_plateaus.png" alt="Panel A: Per-slot damage X-ray of 3 individual tapes showing True Class 4 splits into Core Engine (0-10), Protected Memory Bus (11-45), and Trigger (46-60). Panel B: Population proof across 150 organisms (96,000 mutants) showing True Class 4 retains 61.9% of parent complexity vs 28.8% for matched Class 3." />
+        <figcaption>
+          <strong>(A) Case study of 3 individual tapes (640 mutants each):</strong> In our single <strong>Class-3</strong>
+          tape (red), poking <em>any</em> slot 0&ndash;63 causes ~80% damage&mdash;no internal separation at all. In
+          our single <strong>True Class-4</strong> tape (green), the 64 tiles self-organize into three distinct parts:
+          an <strong>11-tile core engine</strong> (cols&nbsp;0&ndash;10), a <strong>35-tile protected memory bus</strong>
+          (cols&nbsp;11&ndash;45, only 2&ndash;10% localized ripple), and a <strong>secondary trigger zone</strong>
+          (cols&nbsp;46&ndash;60).
+          <strong>(B) Population proof across 150 organisms (96,000 mutants):</strong> Each dot is one organism averaged
+          over all 640 single-tile typos. At virtually identical starting complexity (~515), <strong>True Class-4
+          organisms retain 61.9% of their complexity</strong> (mean neighbor score 317), whereas <strong>Class-3
+          organisms crash off a cliff</strong>&mdash;retaining only <strong>28.8%</strong> (mean 145). Even extreme
+          Class-3 tapes starting 266 points higher (~780) plunge to a lower neighbor average (214, 27.6% retention)
+          than True Class&nbsp;4!
+        </figcaption>
+      </figure>
+
+      <h3>Can Simple Mutations Climb Straight Into Complexity?</h3>
+      <p>
+        If <code>BFL-Stream</code>&rsquo;s complex organisms sit on broad plateaus instead of razor-thin cliffs, can
+        the simplest possible evolutionary search&mdash;a <strong>hill-climber</strong>&mdash;start from a completely
+        random strip and walk uphill into high complexity?
+      </p>
+      <p>
+        Think of a hill-climber as trying to climb a mountain in thick fog: you probe a few tiny steps around your
+        feet, and you only move if a step takes you higher. Starting from a single random 64-tile strip, each step
+        generates 16 slightly mutated copies (changing just 1 random tile 75% of the time, or 2 tiles 25% of the
+        time), measures each copy&rsquo;s LZ77 complexity score, and keeps the best mutant if it beats the current
+        tape; otherwise it stays put. We ran <strong>20 independent 150-step climbs</strong> on each of four machines:
+      </p>
+
+      <figure class="fig-card">
+        <span class="fig-sublabel">Figure 6 &middot; 20-seed 1D evolutionary hill-climbing (mean &plusmn; 95% CI) <span class="fig-hint">Click to zoom</span></span>
+        <img src="img/fig_s4_hillclimb.png" alt="Evolutionary hill climbing curves showing BFL-Stream climbing smoothly to mean 738 (max 952) while BFL-Imp stays stuck near zero (median 0)" />
+        <figcaption>
+          <strong><code>BFL-Stream</code> is effortlessly evolvable; <code>BFL-Imp</code> is a barren desert.</strong>
+          Starting from random noise, every single <code>BFL-Stream</code> run climbs rapidly to
+          <strong>mean score 738</strong> (max 952), well ahead of <code>BFL-Stream-Reflect</code> (522) and
+          <code>BFL-Inertial</code> (475). Meanwhile, more than half of all <code>BFL-Imp</code> runs stay
+          permanently stranded at <strong>median score 0</strong>&mdash;unable to escape the Class-1 extinction flat.
+        </figcaption>
+      </figure>
+
+      <!-- INTERACTIVE DEMO 3: LIVE 1D EVOLUTIONARY HILL-CLIMBER -->
+      <div class="demo-card" id="demo3">
+        <div class="demo-head">
+          <div><span class="demo-tag">Try It Live &middot; Demo 3</span><span class="demo-title">Live 1D Evolutionary Hill-Climber</span></div>
+        </div>
+        <p class="demo-desc">
+          Start from a completely random 64-tile strip and click <strong>Evolve</strong>. Each step tests 10 random
+          1-tile mutations and keeps any mutation that raises LZ77 complexity. Watch <code>BFL-Stream</code> climb
+          smoothly from bland stripes into intricate tapestries&mdash;then switch to <code>BFL-Imp</code> to see how
+          imperative rules trap evolution on a flat zero plateau.
+        </p>
+        <div class="controls">
+          <select id="demo3-vm" aria-label="Hill-climber VM">
+            <option value="bfl-stream">VM: BFL-Stream (smooth ascent!)</option>
+            <option value="bfl-inertial">VM: BFL-Inertial (moderate ascent)</option>
+            <option value="bfl-imp">VM: BFL-Imp (barren Class-1 desert)</option>
+          </select>
+          <button type="button" id="demo3-play" class="primary">Evolve</button>
+          <button type="button" id="demo3-reset">New Random Seed</button>
+        </div>
+        <div class="dual-canvas">
+          <canvas id="demo3-tapestry" class="sim-canvas"></canvas>
+          <canvas id="demo3-chart" class="sim-canvas"></canvas>
+        </div>
+        <div class="meter-row-4">
+          <div class="meter-box"><span class="m-label">Step</span><span class="m-val" id="d3-step">0</span></div>
+          <div class="meter-box m-green"><span class="m-label">Complexity</span><span class="m-val" id="d3-score">0</span></div>
+          <div class="meter-box m-blue"><span class="m-label">Cycle (PCL)</span><span class="m-val" id="d3-cycle">&mdash;</span></div>
+          <div class="meter-box"><span class="m-label">Accepted Muts</span><span class="m-val" id="d3-impr">0</span></div>
+        </div>
+        <div class="demo-status" id="demo3-status"></div>
+      </div>
+    </section>
+
+    <!-- ================================================================ -->
+    <!-- SECTION 5: WIDE TAPES & BFL-STREAM-REFLECT -->
+    <!-- ================================================================ -->
+    <section id="wide-tapes">
+      <h2><span class="sec-num">Section 5 &mdash; Room to Breathe</span>Wider Tapes &amp; The Self-Reflection Control</h2>
+      <p>
+        Two final questions completed our investigation of <code>BFL-Stream</code>:
+      </p>
+
+      <h3>1. What happens when we widen the tape from 64 to 128 and 256 tiles?</h3>
+      <p>
+        On a tight 64-tile ring, propagating patterns wrap around and collide with themselves almost immediately,
+        tipping many promising structures into Class-3 chaos. Widening <code>BFL-Stream</code> from
+        <code>L = 32 &rarr; 64 &rarr; 128 &rarr; 256</code> produced a dramatic localization shift:
+      </p>
+      <ul>
+        <li>Long transients (<code>seq &ge; 100</code> per 100k seeds) multiply <strong>42&times;</strong> (21 &rarr; 893), and long cycles (<code>cycle &ge; 30</code>) multiply <strong>70&times;</strong> (5.6 &rarr; 389).</li>
+        <li>Even spontaneous oscillator density rises steadily with width (<code>20.39% &rarr; 22.62%</code>), whereas every other machine stays flat.</li>
+        <li>Most importantly, as shown in Figure&nbsp;3B, <strong>True Class&nbsp;4 jumps from 12.7% of complex organisms at <code>L = 64</code> to 45.5% at <code>L = 256</code></strong> (a 3.6&times; shift away from full-tape chaos into localized architecture!).</li>
+      </ul>
+
+      <figure class="fig-card">
+        <span class="fig-sublabel">Figure 7 &middot; Wide-tape BFL-Stream tapestries at L = 128 and L = 256 <span class="fig-hint">Click to zoom</span></span>
+        <img src="img/wide_stream_L128_L256.png" alt="Wide-tape BFL-Stream tapestries at 128 tiles and 256 tiles showing multi-domain localized bands and long transients" />
+        <figcaption>
+          <strong>Room to breathe:</strong> Top: a 128-tile True Class-4 <code>BFL-Stream</code> tapestry
+          (<code>cx = 734</code>, <code>mean damage = 14.7%</code>) sweeping horizontal golden bands across localized
+          active pockets. Bottom: a 256-tile multi-domain tapestry weaving intricate vertical columns over 124
+          generations before locking into a period-2 rhythm. (Load both live in Demo&nbsp;1 above!)
+        </figcaption>
+      </figure>
+
+      <h3>2. Does adding child-tape self-reflection help <code>BFL-Stream</code>?</h3>
+      <p>
+        In an earlier machine (<code>BFL-Reflect</code>), letting the head-swap tile <code>s</code> toggle reads onto
+        the partially constructed child produced deep cascades. So we tested <strong><code>BFL-Stream-Reflect</code></strong>
+        (<code>BFL-Stream</code> + child-tape reading) across all four widths. The result was a clean, decisive
+        <strong>negative</strong>: reading back from half-written child zeros disrupts <code>BFL-Stream</code>&rsquo;s
+        bracketed loops, slashing ultra-complex organisms (<code>score &ge; 600</code>) by
+        <strong>19&times; at <code>L = 64</code></strong> (169.3 &rarr; 8.8 per 100k) and
+        <strong>28&times; at <code>L = 128</code></strong> (39.5 &rarr; 1.4 per 100k). Clean separation between
+        reading the parent and writing the child turns out to be a vital stabilizer for Class-4 dynamics.
+      </p>
+    </section>
+
+    <!-- ================================================================ -->
+    <!-- SECTION 6: OPEN SPACE, MOVING GLIDERS & PARTICLE COLLISIONS -->
+    <!-- ================================================================ -->
+    <section id="gliders">
+      <h2><span class="sec-num">Section 6 &mdash; Infinite Space</span>Open-Boundary Gliders &amp; Particle Collisions</h2>
+      <p>
+        If widening the periodic ring from 64 to 256 tiles tripled True Class-4 structure by delaying self-collisions,
+        what happens if we <strong>cut the ring open completely</strong> and drop a 64-tile strip into an infinite dark
+        sea of <code>o</code> (NOP) tiles?
+      </p>
+      <p>
+        In <code>BFL-Stream</code>, the instruction head <span class="hbadge-inline hb-i">I</span> already halts when
+        it steps off the tape&mdash;only <span class="hbadge-inline hb-r">R</span> and
+        <span class="hbadge-inline hb-w">W</span> wrapped around modulo <em>L</em>. To build a genuinely open,
+        translation-invariant tape, we remove modulo wrapping on <span class="hbadge-inline hb-r">R</span> and
+        <span class="hbadge-inline hb-w">W</span>, start all three heads at the organism&rsquo;s leftmost active
+        (non-<code>o</code>) tile <code>min_x</code>, and halt <span class="hbadge-inline hb-i">I</span> once it leaves
+        the parent&rsquo;s active span <code>[min_x, max_x]</code>. Meanwhile,
+        <span class="hbadge-inline hb-w">W</span> can freely paint <em>past</em> the edges into fresh <code>o</code>
+        void&mdash;allowing organisms to grow, shrink, or physically translate across open space.
+      </p>
+      <p>
+        Across <strong>1,000,000 random 64-tile seeds</strong> in a 4,096-tile open canvas (plus 700,000 fixed-window
+        absorbing controls where out-of-bounds writes are dropped), <code>BFL-Stream</code> spontaneously produced
+        <strong>23,865 moving gliders / spaceships (2.39%)</strong>&mdash;13,297 of them non-trivial
+        (<code>period &ge; 2</code> or <code>width &ge; 4</code>)&mdash;traveling both rightward and leftward, alongside
+        11.8% unbounded growers, 5.5% stationary oscillators, and bounded Class-4 &ldquo;breathers&rdquo; that drift
+        for over 512 generations without repeating:
+      </p>
+
+      <figure class="fig-card">
+        <span class="fig-sublabel">Figure 8 &middot; 1,000,000-seed open-boundary survey &amp; spontaneous moving gliders <span class="fig-hint">Click to zoom</span></span>
+        <img src="img/fig_s5_open_gliders.png" alt="Open-boundary survey showing 2.39% spontaneous moving gliders, absorbing control comparison, right-moving R0 glider, left-moving L1 mod-11 glider, and open-space breather" />
+        <figcaption>
+          <strong>Removing ring wraparound unlocks particle physics.</strong>
+          <strong>(A)</strong> Fate of 1,000,000 random 64-tile seeds in an open sea of <code>o</code>.
+          <strong>(B)</strong> Fixed-window absorbing controls cut stationary oscillators ~4&times; (20.4% &rarr; 4.9%
+          at <code>L = 64</code>), confirming wraparound boosts recurrence, yet open space still sustains rich
+          oscillators and unlocks 2.39% moving spaceships.
+          <strong>(C&ndash;E)</strong> Real open-space trajectories: a 22-tile right-moving glider (<code>R0</code>,
+          <code>v = +1.0</code> tiles/gen), an 18-tile left-moving mod-11 rainbow glider (<code>L1</code>,
+          <code>v = &minus;2.0</code>), and an open-space breather pulsing sparks for &gt;512 generations.
+        </figcaption>
+      </figure>
+
+      <h3>What Happens When Two Gliders Collide?</h3>
+      <p>
+        Stripping away their startup transients reveals remarkably compact, symmetric pure spaceships&mdash;the
+        smallest right-mover (<code>R2</code>, <code>v = +1.0</code>) is just <strong>10 tiles long</strong>:
+        <code>wsl&lt;ooo&lt;ls</code>. What happens when a right-moving glider and a left-moving glider fly straight
+        into each other?
+      </p>
+      <p>
+        There is one subtle architectural choice to make explicit. On a strict single-head tape, one instruction head
+        <span class="hbadge-inline hb-i">I</span> scans left-to-right across the entire world, carrying its final
+        <span class="hbadge-inline hb-r">R</span>/<span class="hbadge-inline hb-w">W</span> momentum across the empty
+        <code>o</code> gap (a non-local coupling). To give separated particles true local causality like a cellular
+        automaton&mdash;without changing a single <code>BFL-Stream</code> instruction&mdash;we use
+        <strong>connected-island execution</strong> (gap threshold <code>K = 8</code>): any disconnected islands
+        separated by at least 8 blank <code>o</code> tiles execute independently on the shared blank child tape; the
+        exact generation two gliders come within <code>&lt; 8</code> tiles, they <strong>physically merge into one
+        unified <code>BFL-Stream</code> tape</strong> and run together.
+      </p>
+      <p>
+        Sweeping <strong>1,100 collisions</strong> (25 right/left glider pairs &times; 44 impact gaps) spontaneously
+        reproduced the entire classic particle-physics reaction zoo&mdash;from mutual annihilation to a 38-generation
+        delayed detonation that ejects a brand-new thin glider alongside eight stationary pillars:
+      </p>
+
+      <figure class="fig-card">
+        <span class="fig-sublabel">Figure 9 &middot; BFL-Stream glider collision zoo (1,100 collisions, connected-island physics K = 8) <span class="fig-hint">Click to zoom</span></span>
+        <img src="img/fig_s6_glider_collisions.png" alt="Six BFL-Stream glider collisions: mutual annihilation, period-70 breathing resonator, glider capture and mutation, 38-gen delayed detonation ejecting a thin glider, collision-ignited breeder factory, and symmetric period-11 fusion" />
+        <figcaption>
+          <strong>Every hallmark of Class-4 particle physics emerges from pure code fusion.</strong>
+          <strong>(A) Mutual annihilation</strong> (20/1,100): <code>R0 + L0</code> vanish completely into blank
+          <code>o</code> void.
+          <strong>(B) Breathing resonator</strong> (223/1,100 bound oscillators): <code>R1 + L2</code> fuse into a
+          static right guard rail plus a period-70 breathing wing organ.
+          <strong>(C) Capture &amp; mutation</strong>: fast 25-tile <code>L3</code> plows through <code>R0</code> and
+          emerges as a mutated 28-tile left-moving glider.
+          <strong>(D) Delayed chain reaction</strong>: <code>R1 + L0</code> simmer for 38 generations, then detonate
+          across 550 tiles into 8 pillars plus a razor-thin ejected left-moving glider!
+          <strong>(E) Breeder ignition</strong> (51/1,100): two tiny gliders (10t + 18t) ignite an unbounded linear
+          construction staircase.
+          <strong>(F) Symmetric fusion</strong>: <code>R0 + L1</code> lock into twin still-life rails flanking a
+          period-11 cycling core.
+        </figcaption>
+      </figure>
+
+      <!-- INTERACTIVE DEMO 4: LIVE OPEN-SPACE GLIDER COLLIDER -->
+      <div class="demo-card" id="demo4">
+        <div class="demo-head">
+          <div><span class="demo-tag">Try It Live &middot; Demo 4</span><span class="demo-title">Open-Space BFL-Stream Glider Collider</span></div>
+        </div>
+        <p class="demo-desc">
+          Pick a right-moving glider and a left-moving glider, then drag the <strong>Impact Gap</strong> slider to
+          change their exact collision phase&mdash;watch the same two spaceships flip from mutual annihilation to
+          breathing resonators, mutated gliders, or unbounded breeder factories. Toggle <strong>Physics Mode</strong>
+          to compare local connected-island physics (<code>K = 8</code>) against strict single-head execution.
+        </p>
+        <div class="controls">
+          <select id="demo4-preset" aria-label="Collision preset">
+            <option value="annihilate">Preset: A. Mutual Annihilation (R0 + L0, gap 29)</option>
+            <option value="resonator">Preset: B. Period-70 Breathing Resonator (R1 + L2, gap 34)</option>
+            <option value="mutate">Preset: C. Glider Capture &amp; Mutation (R0 + L3, gap 38)</option>
+            <option value="shower">Preset: D. 38-Gen Delayed Shower + Ejected Glider (R1 + L0, gap 53)</option>
+            <option value="breeder">Preset: E. Collision-Ignited Breeder (R2 + L1, gap 19)</option>
+            <option value="bound11">Preset: F. Symmetric Bound p=11 Complex (R0 + L1, gap 53)</option>
+            <option value="mirror16">Preset: G. 16-Tile Reusable Mirror &mdash; 3-Shot Stream (0 Debris!)</option>
+            <option value="mirror32">Preset: H. 32-Tile Teleporting Reusable Mirror (220-Tile Bridge!)</option>
+          </select>
+          <select id="demo4-left" aria-label="Right-moving glider or left mirror">
+            <option value="R0">Left: R0 (22t, p=2, v=+1)</option>
+            <option value="R1">Left: R1 (16t, p=2, v=+1)</option>
+            <option value="R2">Left: R2 (10t, p=2, v=+1)</option>
+            <option value="M16">Left: 16t Reusable Mirror (stationary)</option>
+            <option value="M32">Left: 32t Teleport Mirror (stationary)</option>
+          </select>
+          <select id="demo4-right" aria-label="Left-moving glider">
+            <option value="L0">Right: L0 (57t, p=11, v=&minus;2)</option>
+            <option value="L1">Right: L1 (18t, p=11, v=&minus;2)</option>
+            <option value="L2">Right: L2 (60t, p=11, v=&minus;4)</option>
+            <option value="L3">Right: L3 (25t, p=11, v=&minus;4)</option>
+            <option value="L4">Right: L4 (24t, p=2, v=&minus;1)</option>
+          </select>
+          <select id="demo4-mode" aria-label="Boundary physics mode">
+            <option value="island">Physics: Connected Islands (K=8)</option>
+            <option value="single">Physics: Strict Single-Head</option>
+          </select>
+        </div>
+        <div class="controls" style="margin-top:0.45rem;align-items:center">
+          <label for="demo4-gap" style="font-size:0.84rem;font-weight:600;color:var(--ink-muted)">
+            Impact Gap: <strong id="demo4-gap-val" style="color:var(--ink)">29</strong> tiles
+          </label>
+          <input type="range" id="demo4-gap" min="8" max="60" value="29" style="flex:1;min-width:160px;accent-color:var(--blue)" />
+          <button type="button" id="demo4-step-down" title="Decrease gap by 1">&minus;1</button>
+          <button type="button" id="demo4-step-up" title="Increase gap by 1">+1</button>
+        </div>
+        <div class="canvas-wrap">
+          <canvas id="demo4-canvas" class="sim-canvas" style="width:100%;height:320px"></canvas>
+        </div>
+        <div class="meter-row-4">
+          <div class="meter-box m-green"><span class="m-label">Outcome</span><span class="m-val" id="d4-outcome">&mdash;</span></div>
+          <div class="meter-box m-blue"><span class="m-label">Impact Gen</span><span class="m-val" id="d4-merge">&mdash;</span></div>
+          <div class="meter-box"><span class="m-label">End Islands</span><span class="m-val" id="d4-islands">&mdash;</span></div>
+          <div class="meter-box"><span class="m-label">End Width</span><span class="m-val" id="d4-width">&mdash;</span></div>
+        </div>
+        <div class="demo-status" id="demo4-status"></div>
+      </div>
+
+      <h3>Glider Guns, Space Rakes &amp; Mirrors: How Far Toward a Particle Computer?</h3>
+      <p>
+        In famous Class-4 cellular automata like Conway&rsquo;s <em>Game of Life</em> and Wolfram&rsquo;s
+        <em>Rule&nbsp;110</em>, researchers proved you can build a working computer purely out of colliding
+        particles&mdash;representing a <code>1</code> bit as the presence of a moving glider and a <code>0</code> bit
+        as an empty gap. To wire signals together without physical cables, you need a handful of classic building
+        blocks. In plain English, here is what each piece does:
+      </p>
+
+      <div class="worked-box">
+        <div class="worked-head">Plain-English Field Guide to Particle Computing</div>
+        <ul style="margin:0.25rem 0 0 1.15rem;padding:0;line-height:1.58">
+          <li><strong>Glider (Spaceship):</strong> A self-contained pattern that rebuilds itself shifted sideways every few generations&mdash;a pulse of information traveling across empty space with no wire underneath it.</li>
+          <li><strong>Mutual Annihilation (a <code>NOT</code> Gate):</strong> Two gliders hitting head-on and erasing each other into pure blank space (Figure&nbsp;9A). Send a steady clock stream of left-moving gliders from the right: if an input glider arrives from the left (<code>1</code>), it destroys the clock glider (output <code>0</code>); if no input arrives (<code>0</code>), the clock glider sails straight through (output <code>1</code>).</li>
+          <li><strong>Glider Gun:</strong> A stationary pattern that fires a fresh glider at regular intervals, like a lighthouse pulse or the clock chip inside a computer.</li>
+          <li><strong>Space Rake:</strong> A <em>moving</em> spaceship that continuously fires a stream of smaller gliders backward or sideways as it travels.</li>
+          <li><strong>Splitter (Fan-Out):</strong> A reaction that turns one incoming signal into <em>two</em> outgoing gliders, letting a circuit copy a bit and route it down two branches at once.</li>
+          <li><strong>Reflector (Mirror &mdash; One-Shot vs. Reusable):</strong> A stationary block that bounces an incoming glider back in the opposite direction. A <strong>one-shot mirror</strong> gets consumed by the bounce (good for a single calculation); a <strong>reusable mirror</strong> survives the bounce completely intact, ready to bounce the next glider in a stream too.</li>
+        </ul>
+      </div>
+
+      <p>
+        To see which of these pieces <code>BFL-Stream</code> builds naturally&mdash;and which ones evolution can
+        craft&mdash;we ran three connected-island (<code>K = 8</code>) searches: <strong>500,000 random 64-tile
+        seeds</strong> hunting for multi-glider emitters, <strong>6,750,170 random glider-vs-block collision
+        tests</strong> (1,350,034 stationary blocks struck by 5 gliders), and a <strong>7-second evolutionary
+        hill-climb</strong> targeting zero-debris reusable mirrors:
+      </p>
+
+      <figure class="fig-card">
+        <span class="fig-sublabel">Figure 10 &middot; Spontaneous guns, rakes, splitters &amp; evolved zero-debris reusable mirrors <span class="fig-hint">Click to zoom</span></span>
+        <img src="img/fig_s7_guns_and_reflectors.png" alt="Six BFL-Stream particle-computing primitives: 40-tile space rake, stationary Gosper-style glider gun, bidirectional splitter, one-shot R-to-L mirror, evolved 16-tile zero-debris reusable L-to-R mirror, and evolved 32-tile teleporting reusable mirror" />
+        <figcaption>
+          <strong>From spontaneous guns to evolved infinitely reusable mirrors.</strong>
+          <strong>(A) Space rake:</strong> a 40-tile right-moving core fires a crisp left-moving glider every 11
+          generations (18 gliders in 200 gens, spaced by 88 tiles).
+          <strong>(B) Stationary glider gun:</strong> a vertical emitter at <code>x&approx;380</code> fires a periodic
+          beam of <code>{{{{</code> gliders every 11 generations straight into a golden block, visibly eroding it.
+          <strong>(C) Bidirectional splitter:</strong> one 64-tile seed cleanly splits into opposite-velocity left and
+          right gliders across 500 tiles of void.
+          <strong>(D) One-shot <code>R &rarr; L</code> mirror:</strong> right-mover <code>R2</code> hits an 8-tile
+          stationary block (<code>s&lt;p&lt;&lt;&lt;&lt;&lt;</code>) and ricochets cleanly leftward.
+          <strong>(E) Evolved 16-tile reusable <code>L &rarr; R</code> mirror (<code>so}ow}o}w&gt;ssroww</code>):</strong>
+          three consecutive <code>L1</code> gliders (yellow dashed lines, <code>g = 0, 55, 110</code>) each bounce
+          instantly into an 18-tile right-moving glider (<code>v = +2.0</code>) while all 16 mirror tiles survive
+          100% bit-for-bit untouched with <strong>zero debris</strong>!
+          <strong>(F) Evolved 32-tile teleporting reusable mirror (<code>wrw}}&gt;sl&lt;r}w&lt;www&gt;wo}omopwmmw&gt;mo&lt;</code>):</strong>
+          reflects 3 consecutive <code>L1</code> gliders with zero debris <em>and</em> jumps each reflected glider
+          <strong>220 tiles to the right in a single generation</strong>&mdash;a literal 1D signal overpass!
+          (Try both live in Demo&nbsp;4 above!)
+        </figcaption>
+      </figure>
+
+      <p>
+        Two clean physical mechanisms explain everything in Figure&nbsp;10:
+      </p>
+      <ul>
+        <li>
+          <strong>Why the guns fire <code>{{{{</code> &ldquo;photons&rdquo;:</strong> Because <code>{</code> steers
+          <span class="hbadge-inline hb-w">W</span> leftward (<code>&minus;1</code>) while
+          <span class="hbadge-inline hb-i">I</span> and <span class="hbadge-inline hb-r">R</span> march rightward
+          (<code>+1</code>), any <em>k</em>-tile strip of <code>{</code> copies itself shifted left by
+          <code>k &minus; 1</code> tiles in a single generation&mdash;a natural ballistic pulse that periodic cores can
+          manufacture and launch like clockwork.
+        </li>
+        <li>
+          <strong>Why evolution cracked reusable mirrors where 6.75M random guesses failed:</strong> Random search over
+          6.75 million blocks found abundant <em>one-shot</em> mirrors (<strong>18,804</strong> <code>R &rarr; L</code>,
+          <strong>1,753</strong> <code>L &rarr; R</code>) and <strong>308</strong> one-shot 1&rarr;2 splitters, but
+          <strong>zero</strong> clean in-place reusable mirrors. Yet directed hill-climbing with a scar penalty found
+          two zero-debris reusable <code>L &rarr; R</code> mirrors in <strong>7 seconds</strong>! Why are left-hand
+          mirrors (<code>L &rarr; R</code>) so naturally protected? Because <span class="hbadge-inline hb-i">I</span>
+          scans left-to-right: a mirror sitting on the left executes and copies itself 100% intact <em>before</em>
+          <span class="hbadge-inline hb-i">I</span> even steps into the incoming left glider, then flips the
+          glider&rsquo;s velocity on the way out.
+        </li>
+      </ul>
+
+      <h3>Putting the Pieces Together: A Working 4-Bit Glider Inverter</h3>
+      <p>
+        Spare parts on a workbench can feel abstract, so let&rsquo;s wire three of these building blocks into a real,
+        working digital machine right on an open <code>BFL-Stream</code> tape: a <strong>4-bit streaming bitwise
+        <code>NOT</code> inverter</strong> (the exact operation that flips every <code>1</code> to <code>0</code> and
+        every <code>0</code> to <code>1</code>, turning <code>1010</code> into <code>0101</code>).
+      </p>
+      <p>
+        Here is how the machine works&mdash;with zero external logic and zero post-processing:
+      </p>
+      <ol>
+        <li><strong>The Reusable Mirror (<code>x = 60</code>):</strong> Our evolved 16-tile mirror (<code>so}ow}o}w&gt;ssroww</code>) sits permanently on the left.</li>
+        <li><strong>The Clock Pulse (every 85 generations):</strong> For each of the 4 bits, a fresh clock glider (<code>L1</code>) launches left into the mirror, bounces cleanly rightward toward a fixed green <strong>Output Sensor</strong> line (<code>x = 250</code>), and leaves the mirror 100% untouched.</li>
+        <li><strong>The Input Bit (<code>0</code> or <code>1</code>):</strong> If your input bit is <code>0</code>, the track is empty&mdash;the reflected clock glider sails straight across the green Output Sensor line, registering a <strong><code>1</code></strong>. If your input bit is <code>1</code>, an incoming <code>L0</code> interceptor glider launches from the right, slams head-on into the reflected clock glider at cycle generation&nbsp;21, and <strong>annihilates both into pure darkness</strong>&mdash;so the Output Sensor stays dark, registering a <strong><code>0</code></strong>!</li>
+      </ol>
+      <p>
+        This is why <strong>reusability</strong> is the game-changer: a one-shot mirror breaks after inverting a single
+        bit, whereas our evolved 16-tile mirror survives every single cycle with zero debris&mdash;computing the exact
+        bitwise <code>NOT</code> across <strong>all 16/16 possible 4-bit binary words</strong> (and, in principle, an
+        endless stream of bits). Click any bit switch below to watch the gliders compute your answer live:
+      </p>
+
+      <!-- INTERACTIVE DEMO 5: WORKING 4-BIT GLIDER NOT INVERTER -->
+      <div class="demo-card" id="demo5">
+        <div class="demo-head">
+          <div><span class="demo-tag">Try It Live &middot; Demo 5</span><span class="demo-title">Working 4-Bit Glider Bitwise NOT Inverter</span></div>
+        </div>
+        <p class="demo-desc">
+          Toggle any of the 4 binary input switches below. Watch the <strong>16-tile Reusable Mirror</strong> on the
+          left bounce 4 clock pulses rightward: wherever an input bit is <strong><code>1</code></strong>, an incoming
+          glider intercepts and annihilates the clock pulse (Output <code>0</code>); wherever an input bit is
+          <strong><code>0</code></strong>, the clock pulse crosses the green <strong>Output Sensor</strong> line
+          (Output <code>1</code>).
+        </p>
+        <div class="controls" style="justify-content:space-between;align-items:center">
+          <div class="bit-switches" role="group" aria-label="4-bit binary input switches">
+            <span style="font-size:0.82rem;font-weight:700;color:var(--ink-muted);margin-right:0.2rem">Input Bits:</span>
+            <button type="button" class="bit-btn bit-on" id="d5-b0" data-bit="0">b0: 1</button>
+            <button type="button" class="bit-btn"        id="d5-b1" data-bit="1">b1: 0</button>
+            <button type="button" class="bit-btn bit-on" id="d5-b2" data-bit="2">b2: 1</button>
+            <button type="button" class="bit-btn"        id="d5-b3" data-bit="3">b3: 0</button>
+          </div>
+          <div class="bit-switches">
+            <button type="button" id="d5-p-1010">1010</button>
+            <button type="button" id="d5-p-1100">1100</button>
+            <button type="button" id="d5-p-0000">0000</button>
+            <button type="button" id="d5-p-1111">1111</button>
+          </div>
+        </div>
+        <div class="canvas-wrap">
+          <canvas id="demo5-canvas" class="sim-canvas" style="width:100%;height:340px"></canvas>
+        </div>
+        <div class="meter-row-4">
+          <div class="meter-box"><span class="m-label">Input Word</span><span class="m-val" id="d5-in">1010</span></div>
+          <div class="meter-box m-green"><span class="m-label">Sensor Output</span><span class="m-val" id="d5-out">0101</span></div>
+          <div class="meter-box m-blue"><span class="m-label">Expected (NOT)</span><span class="m-val" id="d5-exp">0101 &check;</span></div>
+          <div class="meter-box m-green"><span class="m-label">16-Tile Mirror</span><span class="m-val" id="d5-mirror">100% Intact</span></div>
+        </div>
+        <div class="demo-status" id="demo5-status"></div>
+      </div>
+    </section>
+
+    <!-- ================================================================ -->
+    <!-- SECTION 7: DISCUSSION, NOVELTY, LIMITS & REPRODUCIBILITY -->
+    <!-- ================================================================ -->
+    <section id="open">
+      <h2><span class="sec-num">Section 7 &mdash; Discussion &amp; Looking Ahead</span>What Is New Here, Honest Limits &amp; Open Questions</h2>
+      <p>
+        Stepping back from the demos, what did this exploration actually establish that wasn&rsquo;t already obvious
+        from cellular automata or two-body primordial soups? Four findings stand out as genuinely novel contributions
+        to how we think about self-constructing computational substrates:
+      </p>
+      <ul>
+        <li>
+          <strong>1. A 2,137&times; execution-physics synergy for blank-child self-construction (40M tapes):</strong>
+          Prior computational-life studies (Ag&uuml;era y Arcas et&nbsp;al., 2024; follow-ups in 2026) focus on
+          two-body interacting soups of standard imperative VMs. In the 1D blank-child regime, imperative rules
+          (<code>BFL-Imp</code>) collapse into a Class-1 desert (0.0095% oscillators). Our 2<sup>3</sup> ablation
+          proves that neither <code>AutoWrite</code> alone (0.0079%) nor <code>Inertial</code> heads alone (0.0105%)
+          helps&mdash;combining both jumps 2,137&times; to 20.30%, while keeping matched <code>r ... l</code> brackets
+          and strict parent/child separation (verified via the <code>BFL-Stream-Reflect</code> negative control, which
+          slashes ultra-complex organisms 19&ndash;28&times;) turns raw survival into sustained Class-4 architecture.
+        </li>
+        <li>
+          <strong>2. Separating Class-3 chaos from modular Class-4 plateaus via light cones (96,000 mutants):</strong>
+          Compression scores alone cannot distinguish structured computation from brittle chaos&mdash;our highest-LZ77
+          specimen (<code>score = 1,349</code>) is 94.4% chaotic. Pairing LZ77 with damage-spreading light cones
+          exposes a sharp structural divide: across 50 vs.&nbsp;50 score-matched organisms, True Class-4 programs
+          self-organize into distinct engines, quiet memory buses, and triggers, retaining <strong>61.9%</strong> of
+          their complexity under single-tile typos versus <strong>28.8%</strong> for Class&nbsp;3
+          (Mann&ndash;Whitney <em>U</em>&nbsp;=&nbsp;2,411/2,500, <em>p</em>&nbsp;=&nbsp;1.2&times;10<sup>&minus;15</sup>).
+          Those broad mutation plateaus explain why a naive hill-climber climbs effortlessly on <code>BFL-Stream</code>
+          (mean 738) while stranding at median 0 on <code>BFL-Imp</code>.
+        </li>
+        <li>
+          <strong>3. Width-scaling localization (17M tapes, <em>L</em> = 32 &rarr; 256):</strong>
+          Tight periodic rings artificially force propagating structures to collide with themselves and tip into chaos.
+          Widening <code>BFL-Stream</code> to 256 tiles multiplies long cycles 70&times; and triples the True Class-4
+          share of complex organisms from <strong>12.7% &rarr; 45.5%</strong>.
+        </li>
+        <li>
+          <strong>4. Self-constructing particle physics &amp; evolved reusable mirrors (Demo&nbsp;4 &amp; Demo&nbsp;5):</strong>
+          Opening the boundaries reveals that a 1D self-executing virtual machine&mdash;where every particle is itself
+          an executable program rather than a fixed CA lookup entry&mdash;spontaneously generates 10-tile gliders,
+          stationary glider guns, space rakes, and mutual annihilation. And where 6.75 million random block tests found
+          zero clean reusable mirrors, 7 seconds of directed evolution on <code>BFL-Stream</code>&rsquo;s smooth
+          plateaus produced two zero-debris infinitely reusable mirrors (including a 220-tile 1D signal bridge),
+          enabling the verified 4-bit streaming bitwise <code>NOT</code> inverter in Demo&nbsp;5.
+        </li>
+      </ul>
+
+      <h3>Honest Scope &amp; Caveats</h3>
+      <p>
+        Good science names its boundaries clearly:
+      </p>
+      <ul>
+        <li><strong>Custom 11-opcode VM:</strong> <code>BFL-Stream</code> is a custom Brainfuck-inspired machine rather than a canonical benchmark like standard BFF or elementary Rule&nbsp;110. Our 2<sup>3</sup> ablation and negative reflection control are designed specifically to extract <em>mechanism-level</em> design principles (default copying + head inertia + structured loops + clean parent/child separation) rather than a magic opcode table.</li>
+        <li><strong>Connected-island locality in Section&nbsp;6:</strong> Multi-glider collisions and the 4-bit inverter introduce an explicit spatial locality rule (connected islands separated by <code>K = 8</code> blank <code>o</code> tiles) so separated particles evolve independently until contact&mdash;a rule choice we expose directly via Demo&nbsp;4&rsquo;s <em>Physics Mode</em> toggle.</li>
+        <li><strong>Reusable streaming logic &ne; formal Turing completeness:</strong> Demo&nbsp;5 demonstrates repeatable, zero-debris streaming particle computation (all 16/16 4-bit words exact), but full universal computation via glider collisions remains open until we also have a reusable <code>R &rarr; L</code> mirror and a reusable 1&rarr;2 fan-out gate.</li>
+      </ul>
+
+      <h3>Open Questions</h3>
+      <ul>
+        <li><strong>Closing the loop (reusable <code>R &rarr; L</code> mirrors &amp; Turing completeness):</strong> With evolved zero-debris reusable <code>L &rarr; R</code> mirrors (including a 220-tile signal bridge), stationary guns, and annihilation <code>NOT</code> gates already in hand, finding a matching reusable <code>R &rarr; L</code> mirror would immediately unlock a 1-bit glider ping-pong memory cell&mdash;and adding a reusable 1&rarr;2 fan-out gate would complete a full Rule-110-style Turing-completeness toolkit.</li>
+        <li><strong>Evolving useful programs &amp; loophole-free complexity scores:</strong> Our Section&nbsp;4 hill-climber optimized raw LZ77 complexity alone. Can targeted evolution on <code>BFL-Stream</code> wire up exact multi-bit circuits (like binary adders or sorters) without exploiting timeout clocks, and how do we design quality-diversity objectives that evolution cannot reward-hack?</li>
+      </ul>
+
+      <details class="deep-dive">
+        <summary>
+          <span class="dd-title"><span class="dd-badge">Context</span>Related Work &amp; Statistical Summary (&gt;65M Trajectories)</span>
+          <span class="dd-chevron"></span>
+        </summary>
+        <div class="dd-body">
+          <p style="margin-top:0.2rem">
+            <strong>Connections to Prior Literature:</strong>
+          </p>
+          <ul>
+            <li><strong>Wolfram (1984),</strong> <em>Universality and Complexity in Cellular Automata</em> (<em>Physica D</em>) &amp; <strong>Langton (1990),</strong> <em>Computation at the Edge of Chaos</em> &mdash; introduced the Class 1&ndash;4 taxonomy and linked Class-4 computation to localized information propagation at the boundary between order and chaos.</li>
+            <li><strong>Cook (2004),</strong> <em>Universality in Elementary Cellular Automata</em> (<em>Complex Systems</em>) &mdash; proved 1D Rule&nbsp;110 Turing-complete via colliding gliders, inspiring our open-boundary glider, gun, annihilation, and reusable-mirror investigations in Section&nbsp;6.</li>
+            <li><strong>Ag&uuml;era y Arcas et&nbsp;al. (2024),</strong> <em>Computational Life: How Well-formed, Self-replicating Programs Emerge from Simple Interaction</em> (<a href="https://arxiv.org/abs/2406.19108" target="_blank" rel="noopener">arXiv:2406.19108</a>) &mdash; demonstrated spontaneous symbiogenesis in two-body interacting BFF soups, motivating our 1D single-tape blank-child question and execution-physics ablations.</li>
+          </ul>
+          <p style="margin-bottom:0.2rem">
+            <strong>Key Statistical Tests &amp; Scale Ledger:</strong>
+            3-switch ablation: <strong>40,000,000</strong> trajectories (8 masks &times; 5 seeds &times; 1M).
+            Width scaling &amp; reflection control: <strong>17,000,000</strong> trajectories (<em>L</em>&nbsp;&isin;&nbsp;{32, 64, 128, 256}).
+            Damage-spreading zoo surveys: <strong>4,700,000</strong> trajectories.
+            Population plateau audit: <strong>96,000</strong> single-tile mutants across <em>n</em>&nbsp;=&nbsp;150 complex organisms (50 True Class&nbsp;4 vs.&nbsp;50 Score-Matched Class&nbsp;3: retention 61.9%&nbsp;&plusmn;&nbsp;13.4% vs.&nbsp;28.8%&nbsp;&plusmn;&nbsp;11.4%, two-sided Mann&ndash;Whitney <em>U</em>&nbsp;=&nbsp;2,411/2,500, <em>z</em>&nbsp;=&nbsp;8.00, <em>p</em>&nbsp;=&nbsp;1.2&times;10<sup>&minus;15</sup>; vs.&nbsp;50 Extreme Class&nbsp;3 <code>cx&ge;700</code>: 27.6%&nbsp;&plusmn;&nbsp;12.1%, <em>U</em>&nbsp;=&nbsp;2,421/2,500, <em>z</em>&nbsp;=&nbsp;8.07, <em>p</em>&nbsp;=&nbsp;6.9&times;10<sup>&minus;16</sup>).
+            Open-boundary &amp; particle hunts: <strong>1,700,000</strong> open/absorbing tapes + <strong>500,000</strong> connected-island gun hunts + <strong>6,750,170</strong> glider-vs-block reflector tests.
+          </p>
+        </div>
+      </details>
+
+      <details class="deep-dive">
+        <summary>
+          <span class="dd-title"><span class="dd-badge">Full Data</span>Width Scaling (17M Tapes) &amp; Exhaustive 640-Mutant Summary Tables</span>
+          <span class="dd-chevron"></span>
+        </summary>
+        <div class="dd-body">
+          <div class="table-wrap" style="margin-top:0.2rem">
+            <table>
+              <thead>
+                <tr>
+                  <th>Machine</th><th class="num"><em>L</em></th><th class="num"><code>cyc &gt; 1</code> (%)</th>
+                  <th class="num"><code>cyc &ge; 30</code>/100k</th><th class="num"><code>seq &ge; 100</code>/100k</th>
+                  <th class="num"><code>cx &ge; 300</code>/100k</th><th class="num"><code>cx &ge; 600</code>/100k</th><th class="num">Peak cx</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr><td><strong>BFL-Stream</strong></td><td class="num">32</td><td class="num">20.39 &plusmn; 0.15</td><td class="num">5.6</td><td class="num">21.3</td><td class="num">497.2</td><td class="num">163.1</td><td class="num">1,329</td></tr>
+                <tr><td><strong>BFL-Stream</strong></td><td class="num">64</td><td class="num">20.35 &plusmn; 0.11</td><td class="num">35.7</td><td class="num">82.9</td><td class="num">1,476.0</td><td class="num"><strong>169.3</strong></td><td class="num">1,152</td></tr>
+                <tr><td><strong>BFL-Stream</strong></td><td class="num">128</td><td class="num">21.29 &plusmn; 0.06</td><td class="num">199.1</td><td class="num">275.2</td><td class="num"><strong>1,584.6</strong></td><td class="num">39.5</td><td class="num">1,102</td></tr>
+                <tr><td><strong>BFL-Stream</strong></td><td class="num">256</td><td class="num"><strong>22.62 &plusmn; 0.11</strong></td><td class="num"><strong>389.2</strong></td><td class="num"><strong>892.8</strong></td><td class="num">696.2</td><td class="num">5.2</td><td class="num">889</td></tr>
+                <tr><td>BFL-Stream-Reflect</td><td class="num">64</td><td class="num">18.81 &plusmn; 0.08</td><td class="num">43.1</td><td class="num">33.5</td><td class="num">593.3</td><td class="num">8.8</td><td class="num">951</td></tr>
+                <tr><td>BFL-Stream-Reflect</td><td class="num">128</td><td class="num">18.74 &plusmn; 0.06</td><td class="num">153.1</td><td class="num">135.8</td><td class="num">333.1</td><td class="num">1.4</td><td class="num">821</td></tr>
+                <tr><td>BFL-Inertial</td><td class="num">64</td><td class="num">20.97 &plusmn; 0.11</td><td class="num">51.0</td><td class="num">26.9</td><td class="num">325.1</td><td class="num">6.5</td><td class="num">796</td></tr>
+                <tr><td>BFL-Inertial</td><td class="num">128</td><td class="num">20.97 &plusmn; 0.07</td><td class="num">234.0</td><td class="num">187.0</td><td class="num">170.6</td><td class="num">1.2</td><td class="num">772</td></tr>
+                <tr><td>BFL-Imp</td><td class="num">64</td><td class="num">0.010 &plusmn; 0.002</td><td class="num">2.6</td><td class="num">2.5</td><td class="num">0.2</td><td class="num">0.0</td><td class="num">419</td></tr>
+                <tr><td>BFL-Imp</td><td class="num">128</td><td class="num">0.011 &plusmn; 0.001</td><td class="num">4.5</td><td class="num">62.1</td><td class="num">0.1</td><td class="num">0.0</td><td class="num">477</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p style="font-size:0.84rem;color:var(--ink-muted);margin-bottom:0">
+            Population-wide 640-mutant audit (150 organisms = 96,000 single-tile mutants, <code>L = 64</code>):
+            <strong>True Class 4</strong> (<em>n</em>=50, parent&approx;514): retains <strong>61.9%</strong> (mean neighbor 317.5, 63.7% &ge; 200, 26.1% &ge; 500) &middot;
+            <strong>Matched Class 3</strong> (<em>n</em>=50, parent&approx;522): retains <strong>28.8%</strong> (mean neighbor 145.5, 32.4% &ge; 200, 8.4% &ge; 500) &middot;
+            <strong>Extreme Class 3</strong> (<em>n</em>=50, parent&approx;780): retains <strong>27.6%</strong> (mean neighbor 213.7, 34.5% &ge; 200, 22.2% &ge; 500).
+          </p>
+        </div>
+      </details>
+
+      <details class="deep-dive">
+        <summary>
+          <span class="dd-title"><span class="dd-badge">Reproducibility</span>Build &amp; Reproduce Every 1D BFL-Stream Experiment</span>
+          <span class="dd-chevron"></span>
+        </summary>
+        <div class="dd-body">
+          <div class="code-receipt" style="margin:0.2rem 0 0">
+            <div class="code-header">
+              <span>craftlinks/bfl &mdash; bfl_stream_lab.c (C11 &middot; 0 warnings)</span>
+              <span class="badge">feat/paper-experiments</span>
+            </div>
+            <div class="code-body">
+              <div class="code-line"><span class="ln">1</span><span>git clone -b feat/paper-experiments https://github.com/craftlinks/bfl.git &amp;&amp; cd bfl</span></div>
+              <div class="code-line"><span class="ln">2</span><span>./nob  <span class="cm"># builds detect_cycles and bfl_stream_lab</span></span></div>
+              <div class="code-line"><span class="ln">3</span><span></span></div>
+              <div class="code-line"><span class="ln">4</span><span><span class="cm"># 1. Width scaling &amp; Zoo survey with damage classification (L = 32, 64, 128, 256)</span></span></div>
+              <div class="code-line"><span class="ln">5</span><span>./build/bfl_stream_lab --vm bfl-stream --L 128 -e 500000 --seed 7004 --cx-min 220 --zoo-csv zoo128.csv</span></div>
+              <div class="code-line"><span class="ln">6</span><span></span></div>
+              <div class="code-line"><span class="ln">7</span><span><span class="cm"># 2. Exhaustive 640-mutant perturbation &amp; modular sensitivity X-ray</span></span></div>
+              <div class="code-line"><span class="ln">8</span><span>./build/bfl_stream_lab --vm bfl-stream --L 64 --perturb 'srswrlplpmlp&lt;&gt;wowoloslro&lt;}pmr&gt;plr{lw}lwsmm{so&gt;wm}o&gt;&lt;lsso&gt;l&lt;p&gt;pml' --pos-csv pos.csv</span></div>
+              <div class="code-line"><span class="ln">9</span><span></span></div>
+              <div class="code-line"><span class="ln">10</span><span><span class="cm"># 3. Multi-seed 1D evolutionary hill-climbing (20 seeds x 150 steps)</span></span></div>
+              <div class="code-line"><span class="ln">11</span><span>./build/bfl_stream_lab --vm bfl-stream --L 64 --hillclimb --hc-seeds 20 --hc-steps 150 --zoo-csv hc.csv</span></div>
+              <div class="code-line"><span class="ln">12</span><span></span></div>
+              <div class="code-line"><span class="ln">13</span><span><span class="cm"># 4. Open-boundary glider survey (1M translation-invariant active-window tapes)</span></span></div>
+              <div class="code-line"><span class="ln">14</span><span>./build/bfl_frontier --open-survey --boundary active -e 1000000 --seed 9001 --out-csv open_gliders.csv</span></div>
+              <div class="code-line"><span class="ln">15</span><span></span></div>
+              <div class="code-line"><span class="ln">16</span><span><span class="cm"># 5. Spontaneous glider guns (500k), mirror audit (6.75M), &amp; reusable mirror evolution</span></span></div>
+              <div class="code-line"><span class="ln">17</span><span>./build/bfl_frontier --hunt-guns -e 500000 --seed 110110 --out-csv guns.csv</span></div>
+              <div class="code-line"><span class="ln">18</span><span>./build/bfl_frontier --hunt-reflectors -e 3000000 --seed 271828 --out-csv reflectors.csv</span></div>
+              <div class="code-line"><span class="ln">19</span><span>./build/bfl_frontier --evolve-mirror -e 1 --L 16 --gens 12 --runs 60 --steps 3000 --seed 501</span></div>
+            </div>
+          </div>
+        </div>
+      </details>
+    </section>
+
+  </main>
+</div>
+
+<footer>
+  <div class="footer-inner">
+    <strong>CraftLinks / CraftLife</strong> &mdash; Independent Artificial Life Lab &middot;
+    <a href="https://www.craftlinks.art/">Publications</a> &middot;
+    <a href="https://github.com/craftlinks/bfl" target="_blank" rel="noopener">github.com/craftlinks/bfl</a>
+  </div>
+</footer>
+
+<div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="Full-resolution figure">
+  <img id="lightbox-img" src="" alt="" />
+</div>
+
+<script src="js/bfl_demos.js"></script>
+</body>
+</html>
