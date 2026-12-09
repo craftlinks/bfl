@@ -1092,15 +1092,23 @@
           manufacture and launch like clockwork.
         </li>
         <li>
-          <strong>Why evolution cracked reusable mirrors where 6.75M random guesses failed:</strong> Random search over
-          6.75 million blocks found abundant <em>one-shot</em> mirrors (<strong>18,804</strong> <code>R &rarr; L</code>,
-          <strong>1,753</strong> <code>L &rarr; R</code>) and <strong>308</strong> one-shot 1&rarr;2 splitters, but
-          <strong>zero</strong> clean in-place reusable mirrors. Yet directed hill-climbing with a scar penalty found
-          two zero-debris reusable <code>L &rarr; R</code> mirrors in <strong>7 seconds</strong>! Why are left-hand
-          mirrors (<code>L &rarr; R</code>) so naturally protected? Because <span class="hbadge-inline hb-i">I</span>
-          scans left-to-right: a mirror sitting on the left executes and copies itself 100% intact <em>before</em>
-          <span class="hbadge-inline hb-i">I</span> even steps into the incoming left glider, then flips the
-          glider&rsquo;s velocity on the way out.
+          <strong>An &ldquo;Arrow of Space&rdquo; (causal diode) &mdash; why left-hand mirrors and reusable 1&rarr;2 fan-out evolve easily, while single-block <code>R &rarr; L</code> mirrors hit a wall:</strong>
+          Random search over 6.75 million blocks found abundant <em>one-shot</em> mirrors (<strong>18,804</strong>
+          <code>R &rarr; L</code>, <strong>1,753</strong> <code>L &rarr; R</code>) and <strong>308</strong> one-shot
+          1&rarr;2 splitters, but <strong>zero</strong> clean in-place reusable mirrors. Yet directed hill-climbing
+          with a scar penalty found two zero-debris reusable <code>L &rarr; R</code> mirrors in <strong>7 seconds</strong>
+          <em>and</em> three 32-tile <strong>zero-debris reusable 1&rarr;2 fan-out gates</strong>
+          (<code>srl&gt;w&lt;r&lt;mmm&lt;m{r&gt;}rllwopomp&lt;wo{o{</code>, verified across 3 consecutive
+          <code>L1</code> shots: 100% gate survival, 0 scar tiles, multiplying 3 incoming gliders into 7 outgoing
+          certified gliders&mdash;though its long-range <code>{o{</code> outputs launch rightward and travel back left).
+          By contrast, <strong>0 / 460 deep evolutionary climbs</strong> (widths 20&ndash;40, up to 8,000 steps) found
+          a single-block reusable <code>R &rarr; L</code> mirror (max clean recovery 35&ndash;50%). The reason is a
+          built-in directional asymmetry: because <span class="hbadge-inline hb-i">I</span> scans left-to-right, any
+          device sitting on the <strong>left</strong> executes and copies itself 100% intact <em>before</em>
+          <span class="hbadge-inline hb-i">I</span> enters the incoming glider, whereas a block on the
+          <strong>right</strong> receives <span class="hbadge-inline hb-i">I</span> <em>after</em> the incoming right
+          glider has already displaced <span class="hbadge-inline hb-r">R</span> and
+          <span class="hbadge-inline hb-w">W</span> onto blank <code>o</code> tiles.
         </li>
       </ul>
 
@@ -1205,13 +1213,15 @@
           share of complex organisms from <strong>12.7% &rarr; 45.5%</strong>.
         </li>
         <li>
-          <strong>4. Self-constructing particle physics &amp; evolved reusable mirrors (Demo&nbsp;4 &amp; Demo&nbsp;5):</strong>
+          <strong>4. Self-constructing particle physics, reusable gates &amp; a causal diode (Demo&nbsp;4 &amp; Demo&nbsp;5):</strong>
           Opening the boundaries reveals that a 1D self-executing virtual machine&mdash;where every particle is itself
           an executable program rather than a fixed CA lookup entry&mdash;spontaneously generates 10-tile gliders,
-          stationary glider guns, space rakes, and mutual annihilation. And where 6.75 million random block tests found
-          zero clean reusable mirrors, 7 seconds of directed evolution on <code>BFL-Stream</code>&rsquo;s smooth
-          plateaus produced two zero-debris infinitely reusable mirrors (including a 220-tile 1D signal bridge),
-          enabling the verified 4-bit streaming bitwise <code>NOT</code> inverter in Demo&nbsp;5.
+          stationary glider guns, space rakes, and mutual annihilation. Where 6.75 million random block tests found
+          zero clean reusable mirrors, directed evolution on <code>BFL-Stream</code>&rsquo;s smooth plateaus produced
+          two zero-debris infinitely reusable <code>L &rarr; R</code> mirrors (including a 220-tile 1D signal bridge)
+          and a 32-tile zero-debris reusable 1&rarr;2 fan-out gate&mdash;enabling the verified 4-bit streaming bitwise
+          <code>NOT</code> inverter in Demo&nbsp;5, while exposing a clean left-to-right causal asymmetry explaining
+          why single-block right-hand (<code>R &rarr; L</code>) mirrors resist survival (0/460 climbs).
         </li>
       </ul>
 
@@ -1222,12 +1232,12 @@
       <ul>
         <li><strong>Custom 11-opcode VM:</strong> <code>BFL-Stream</code> is a custom Brainfuck-inspired machine rather than a canonical benchmark like standard BFF or elementary Rule&nbsp;110. Our 2<sup>3</sup> ablation and negative reflection control are designed specifically to extract <em>mechanism-level</em> design principles (default copying + head inertia + structured loops + clean parent/child separation) rather than a magic opcode table.</li>
         <li><strong>Connected-island locality in Section&nbsp;6:</strong> Multi-glider collisions and the 4-bit inverter introduce an explicit spatial locality rule (connected islands separated by <code>K = 8</code> blank <code>o</code> tiles) so separated particles evolve independently until contact&mdash;a rule choice we expose directly via Demo&nbsp;4&rsquo;s <em>Physics Mode</em> toggle.</li>
-        <li><strong>Reusable streaming logic &ne; formal Turing completeness:</strong> Demo&nbsp;5 demonstrates repeatable, zero-debris streaming particle computation (all 16/16 4-bit words exact), but full universal computation via glider collisions remains open until we also have a reusable <code>R &rarr; L</code> mirror and a reusable 1&rarr;2 fan-out gate.</li>
+        <li><strong>Reusable streaming logic &ne; formal Turing completeness:</strong> Demo&nbsp;5 demonstrates repeatable, zero-debris streaming particle computation (all 16/16 4-bit words exact), and we now have both reusable <code>L &rarr; R</code> mirrors and a long-range reusable 1&rarr;2 fan-out gate. Full universal computation via glider collisions remains open until we also build a <em>composite</em> reusable <code>R &rarr; L</code> mirror (working around the left-to-right causal diode) and compact right-moving fan-out.</li>
       </ul>
 
       <h3>Open Questions</h3>
       <ul>
-        <li><strong>Closing the loop (reusable <code>R &rarr; L</code> mirrors &amp; Turing completeness):</strong> With evolved zero-debris reusable <code>L &rarr; R</code> mirrors (including a 220-tile signal bridge), stationary guns, and annihilation <code>NOT</code> gates already in hand, finding a matching reusable <code>R &rarr; L</code> mirror would immediately unlock a 1-bit glider ping-pong memory cell&mdash;and adding a reusable 1&rarr;2 fan-out gate would complete a full Rule-110-style Turing-completeness toolkit.</li>
+        <li><strong>Closing the loop across the causal diode (composite <code>R &rarr; L</code> mirrors &amp; Turing completeness):</strong> Because single right-hand blocks are overwritten by left-to-right execution (0/460 climbs), can a <em>composite</em> right-hand mechanism&mdash;such as a periodic glider gun rebuilding a one-shot <code>R &rarr; L</code> mirror after each bounce&mdash;close a 1-bit glider ping-pong memory loop and complete a Rule-110-style Turing-completeness proof?</li>
         <li><strong>Evolving useful programs &amp; loophole-free complexity scores:</strong> Our Section&nbsp;4 hill-climber optimized raw LZ77 complexity alone. Can targeted evolution on <code>BFL-Stream</code> wire up exact multi-bit circuits (like binary adders or sorters) without exploiting timeout clocks, and how do we design quality-diversity objectives that evolution cannot reward-hack?</li>
       </ul>
 
@@ -1251,7 +1261,7 @@
             Width scaling &amp; reflection control: <strong>17,000,000</strong> trajectories (<em>L</em>&nbsp;&isin;&nbsp;{32, 64, 128, 256}).
             Damage-spreading zoo surveys: <strong>4,700,000</strong> trajectories.
             Population plateau audit: <strong>96,000</strong> single-tile mutants across <em>n</em>&nbsp;=&nbsp;150 complex organisms (50 True Class&nbsp;4 vs.&nbsp;50 Score-Matched Class&nbsp;3: retention 61.9%&nbsp;&plusmn;&nbsp;13.4% vs.&nbsp;28.8%&nbsp;&plusmn;&nbsp;11.4%, two-sided Mann&ndash;Whitney <em>U</em>&nbsp;=&nbsp;2,411/2,500, <em>z</em>&nbsp;=&nbsp;8.00, <em>p</em>&nbsp;=&nbsp;1.2&times;10<sup>&minus;15</sup>; vs.&nbsp;50 Extreme Class&nbsp;3 <code>cx&ge;700</code>: 27.6%&nbsp;&plusmn;&nbsp;12.1%, <em>U</em>&nbsp;=&nbsp;2,421/2,500, <em>z</em>&nbsp;=&nbsp;8.07, <em>p</em>&nbsp;=&nbsp;6.9&times;10<sup>&minus;16</sup>).
-            Open-boundary &amp; particle hunts: <strong>1,700,000</strong> open/absorbing tapes + <strong>500,000</strong> connected-island gun hunts + <strong>6,750,170</strong> glider-vs-block reflector tests.
+            Open-boundary &amp; particle hunts: <strong>1,700,000</strong> open/absorbing tapes + <strong>500,000</strong> connected-island gun hunts + <strong>6,750,170</strong> glider-vs-block reflector tests + <strong>580+</strong> evolutionary climbs for reusable mirrors and 1&rarr;2 fan-out gates.
           </p>
         </div>
       </details>
@@ -1325,6 +1335,7 @@
               <div class="code-line"><span class="ln">17</span><span>./build/bfl_frontier --hunt-guns -e 500000 --seed 110110 --out-csv guns.csv</span></div>
               <div class="code-line"><span class="ln">18</span><span>./build/bfl_frontier --hunt-reflectors -e 3000000 --seed 271828 --out-csv reflectors.csv</span></div>
               <div class="code-line"><span class="ln">19</span><span>./build/bfl_frontier --evolve-mirror -e 1 --L 16 --gens 12 --runs 60 --steps 3000 --seed 501</span></div>
+              <div class="code-line"><span class="ln">20</span><span>./build/bfl_frontier --evolve-mirror -e 4 --L 32 --gens 12 --runs 60 --steps 3000 --seed 803</span></div>
             </div>
           </div>
         </div>

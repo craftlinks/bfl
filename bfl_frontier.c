@@ -2486,12 +2486,28 @@ typedef struct {
     char   dna[48];
 } MirrorEval;
 
-/* Mode: 0 = R2 -> L mirror, 1 = L1 -> R mirror, 2 = Lph4 -> R mirror, 3 = R2 -> 2+ splitter */
+/* Mode:
+ *   0 = R2 -> L mirror       (proj on left)
+ *   1 = L1 -> R mirror       (proj on right)
+ *   2 = Lph4 -> R mirror     (proj on right)
+ *   3 = R2 -> split2         (proj on left)
+ *   4 = L1 -> split2         (proj on right — T on left is naturally protected!)
+ *   5 = Rm -> L mirror       (proj on left — Rm = M16's reflected glider!)
+ *   6 = R0 -> L mirror       (proj on left)
+ */
 static MirrorEval eval_mirror_cand(const uint8_t *T_dna, int W, int mtype, int gap,
                                    uint8_t *buf_a, uint8_t *buf_b)
 {
     MirrorEval out = {0};
     const int T_LO = 1800;
+
+    /* Reject o-heavy degenerate tapes early */
+    int non_o = 0;
+    for (int i = 0; i < W; ++i) if (T_dna[i] != 0) non_o++;
+    if (non_o < (W * 2) / 3 || T_dna[0] == 0 || T_dna[W - 1] == 0) {
+        out.fitness = -5.0;
+        return out;
+    }
 
     /* Step 1: Alone stability (must be a still life or p=2 oscillator at T_LO) */
     memcpy(buf_a + T_LO, T_dna, (size_t)W);
@@ -2530,10 +2546,13 @@ static MirrorEval eval_mirror_cand(const uint8_t *T_dna, int W, int mtype, int g
     /* Step 2: Fire projectile at T_dna */
     uint8_t proj[32];
     int pw = 0;
-    bool proj_left = (mtype == 0 || mtype == 3);
-    if (mtype == 0 || mtype == 3) parse_literal_dna("wsl<ooo<ls", proj, &pw);
-    else if (mtype == 1)          parse_literal_dna("wpwml}rooo{<wlrrol", proj, &pw);
-    else                          parse_literal_dna("{{{{", proj, &pw);
+    bool proj_left = (mtype == 0 || mtype == 3 || mtype == 5 || mtype == 6);
+    bool is_split_goal = (mtype == 3 || mtype == 4);
+    if (mtype == 0 || mtype == 3)      parse_literal_dna("wsl<ooo<ls", proj, &pw);
+    else if (mtype == 1 || mtype == 4) parse_literal_dna("wpwml}rooo{<wlrrol", proj, &pw);
+    else if (mtype == 2)               parse_literal_dna("{{{{", proj, &pw);
+    else if (mtype == 5)               parse_literal_dna("mmmlwrrlw<{oool{}w", proj, &pw);
+    else                               parse_literal_dna("wsl}ooooo<ooo<ooooo}ls", proj, &pw);
 
     int p_lo = proj_left ? (T_LO - gap - pw) : (T_LO + W + gap);
     memcpy(buf_a + T_LO, T_dna, (size_t)W);
@@ -2560,17 +2579,14 @@ static MirrorEval eval_mirror_cand(const uint8_t *T_dna, int W, int mtype, int g
 
     double rec = 0.0;
     double bounce_sc = 0.0;
-    int n_refl = 0, n_tot_gli = 0, n_extra_stat = 0;
+    int n_refl = 0, n_extra_stat = 0;
     bool exact_body = false;
 
     if (merged && !hw && d_hi >= d_lo) {
-        /* Exact tile recovery at T_LO..T_LO+W-1 AND zero scar penalty in [T_LO-24 .. T_LO+W+40] */
+        /* Exact tile recovery at T_LO..T_LO+W-1 AND zero scar penalty in [T_LO-24 .. T_LO+W+48] */
         int rmatch = 0;
         for (int i = 0; i < W; ++i) if (buf_a[T_LO + i] == T_dna[i]) rmatch++;
-        /* Prevent o-padding cheat: count non-o tiles in T_dna */
-        int non_o = 0;
-        for (int i = 0; i < W; ++i) if (T_dna[i] != 0) non_o++;
-        rec = (non_o >= W / 2) ? ((double)rmatch / (double)W) : (0.5 * (double)rmatch / (double)W);
+        rec = (double)rmatch / (double)W;
 
         int scar = 0;
         for (int x = T_LO - 24; x < T_LO; ++x) if (buf_a[x] != 0) scar++;
@@ -2582,7 +2598,6 @@ static MirrorEval eval_mirror_cand(const uint8_t *T_dna, int W, int mtype, int g
         for (int k = 0; k < ni; ++k) {
             int iw = isls[k].hi - isls[k].lo + 1;
             int dir = certify_island_glider(buf_a + isls[k].lo, iw, NULL, NULL);
-            if (dir != 0) n_tot_gli++;
             if (proj_left && dir < 0) n_refl++;
             if (!proj_left && dir > 0) n_refl++;
             if (proj_left && isls[k].hi < T_LO - 10) {
@@ -2598,9 +2613,13 @@ static MirrorEval eval_mirror_cand(const uint8_t *T_dna, int W, int mtype, int g
                 else n_extra_stat++;
             }
         }
-        if (mtype == 3) {
-            if (n_tot_gli >= 2) bounce_sc = 18.0;
-            else if (n_tot_gli == 1) bounce_sc = 6.0;
+        if (is_split_goal) {
+            /* Require compact local fan-out (d_hi - T_LO <= 450) with >= 2 outgoing gliders flying AWAY (n_refl >= 2) */
+            bool compact = (d_hi - T_LO <= 450) && (T_LO - d_lo <= 450);
+            if (n_refl >= 2 && compact) bounce_sc = 22.0 - 0.35 * (double)scar;
+            else if (n_refl >= 2) bounce_sc = 15.0 - 0.35 * (double)scar;
+            else if (n_refl == 1 && compact) bounce_sc = 11.0 - 0.20 * (double)scar;
+            else bounce_sc = 0.08 * (double)(max_travel > 80 ? 80 : max_travel);
         } else {
             if (n_refl >= 1) bounce_sc = 18.0 - 0.35 * (double)scar;
             else bounce_sc = 0.12 * (double)(max_travel > 80 ? 80 : max_travel);
@@ -2609,10 +2628,10 @@ static MirrorEval eval_mirror_cand(const uint8_t *T_dna, int W, int mtype, int g
     if (d_hi >= d_lo) memset(buf_a + d_lo, 0, (size_t)(d_hi - d_lo + 1));
 
     out.recovery     = rec;
-    out.n_reflected  = (mtype == 3) ? n_tot_gli : n_refl;
+    out.n_reflected  = n_refl;
     out.n_extra_stat = n_extra_stat;
-    out.has_bounce   = (mtype != 3) && (n_refl >= 1);
-    out.has_split    = (mtype == 3) && (n_tot_gli >= 2);
+    out.has_bounce   = (!is_split_goal) && (n_refl >= 1);
+    out.has_split    = is_split_goal && (n_refl >= 2) && (d_hi - T_LO <= 450) && (T_LO - d_lo <= 450);
 
     double extra_pen = (n_extra_stat > 0) ? (1.5 * (double)(n_extra_stat > 5 ? 5 : n_extra_stat)) : 0.0;
     out.fitness = 10.0 * alone + 15.0 * rec + bounce_sc - extra_pen;
@@ -2706,7 +2725,8 @@ static void *mirror_worker(void *arg)
 
 static int run_evolve_mirror(int mtype, int W, int gap, int n_runs, int steps, uint64_t seed, int threads)
 {
-    static const char *const MNAMES[4] = { "R2->L", "L1->R", "Lph4->R", "R2->split2" };
+    static const char *const MNAMES[7] = { "R2->L", "L1->R", "Lph4->R", "R2->split2", "L1->split2", "Rm->L", "R0->L" };
+    if (mtype < 0 || mtype >= 7) mtype = 0;
     MirrorCtx ctx = {0};
     ctx.mtype = mtype;
     ctx.W = (W >= 8 && W <= 44) ? W : 24;
